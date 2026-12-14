@@ -1,1 +1,0 @@
-Better cam For Android With Better Settings Control Like Exp And Iso for Capturing Video(not actully real exp but i would add like the *actual* exp which is like long exp for capturing stars and sky that i would add later)

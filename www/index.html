@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>AstroCam 5s True-FPS Encoder v4</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+  html, body { background-color: #0b0c10; color: #f0f2f5; height: 100%; overflow: hidden; }
+  body { display: flex; flex-direction: column; }
+  
+  header { padding: 8px 14px; background: #14161d; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #262936; flex-shrink: 0; }
+  header h1 { font-size: 15px; font-weight: 700; color: #ff4757; letter-spacing: 0.5px; }
+  .badge { font-size: 11px; background: #262936; padding: 3px 8px; border-radius: 4px; color: #a4b0be; }
+
+  #viewport-container { position: relative; flex: 1 1 auto; min-height: 220px; background: #000; display: flex; justify-content: center; align-items: center; overflow: hidden; }
+  video { position: absolute; width: 1px; height: 1px; opacity: 0.01; pointer-events: none; }
+  canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
+  
+  #start-overlay { position: absolute; inset: 0; background: rgba(11, 12, 16, 0.88); display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 12px; z-index: 10; padding: 20px; text-align: center; }
+  #start-overlay p { font-size: 13px; color: #ced6e0; max-width: 290px; line-height: 1.4; }
+  #big-start-btn { background: #3742fa; color: #fff; border: none; padding: 14px 24px; border-radius: 10px; font-size: 15px; font-weight: 700; cursor: pointer; box-shadow: 0 4px 15px rgba(55, 66, 250, 0.4); }
+
+  #overlay-stats { position: absolute; top: 8px; left: 8px; background: rgba(0, 0, 0, 0.75); padding: 6px 9px; border-radius: 6px; font-size: 11px; font-family: monospace; line-height: 1.4; pointer-events: none; z-index: 5; }
+  #rec-indicator { display: none; position: absolute; top: 8px; right: 8px; background: rgba(255, 71, 87, 0.95); color: #fff; padding: 4px 10px; border-radius: 20px; font-size: 11px; font-weight: bold; z-index: 5; animation: pulse 1.2s infinite; }
+  @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.4; } 100% { opacity: 1; } }
+
+  /* Exposure Progress Bar inside Viewport */
+  #exp-progress-wrap { position: absolute; bottom: 0; left: 0; right: 0; height: 5px; background: rgba(255,255,255,0.15); z-index: 6; }
+  #exp-progress-bar { height: 100%; width: 0%; background: #2ed573; transition: width 0.08s linear; }
+
+  /* Always-visible Capture Action Bar */
+  #action-bar { background: #101218; padding: 10px 14px; border-top: 1px solid #262936; border-bottom: 1px solid #262936; display: flex; gap: 8px; flex-shrink: 0; align-items: center; }
+  .act-btn { flex: 1; padding: 12px 8px; border: none; border-radius: 8px; font-size: 13px; font-weight: 700; cursor: pointer; text-align: center; }
+  #btn-start-cam { background: #3742fa; color: #fff; flex: 0.8; }
+  #btn-photo { background: #ffa502; color: #0b0c10; flex: 0.9; }
+  #btn-record { background: #ff4757; color: #fff; flex: 1.3; }
+  #btn-record.recording { background: #2ed573; color: #0b0c10; }
+  .act-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
+  /* Scrollable Sliders Panel */
+  #controls { background: #14161d; padding: 10px 14px 18px; display: flex; flex-direction: column; gap: 9px; max-height: 43vh; overflow-y: auto; flex-shrink: 0; }
+  
+  .control-row { display: flex; flex-direction: column; gap: 3px; }
+  .control-header { display: flex; justify-content: space-between; font-size: 12px; color: #ced6e0; }
+  .control-val { font-family: monospace; color: #ff6b81; font-weight: bold; }
+  
+  input[type="range"] { width: 100%; accent-color: #ff4757; height: 6px; background: #2f3542; border-radius: 3px; }
+  select { background: #2f3542; color: #fff; border: 1px solid #57606f; padding: 6px 8px; border-radius: 6px; font-size: 12px; width: 100%; }
+
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #warning-msg { font-size: 11px; color: #ffa502; background: rgba(255, 165, 2, 0.12); padding: 6px 8px; border-radius: 6px; display: none; line-height: 1.35; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>ASTROCAM 5S TRUE-FPS</h1>
+  <span class="badge" id="hw-status">Ready</span>
+</header>
+
+<div id="viewport-container">
+  <video id="raw-video" playsinline webkit-playsinline autoplay muted></video>
+  <canvas id="output-canvas"></canvas>
+
+  <div id="start-overlay">
+    <p>True Frame-Count Video Encoder: captures each 5.0s exposure as 1 discrete frame, then compiles all captured frames at your chosen playback FPS (e.g. 2 frames @ 24 FPS = 0.083s video).</p>
+    <button id="big-start-btn">Enable Camera Preview</button>
+  </div>
+
+  <div id="overlay-stats">
+    EXP: <span id="stat-exp">5.0s</span> | FRAMES: <span id="stat-frames">0</span> (<span id="stat-dur">0.00s</span> @ <span id="stat-fps">24</span>fps)<br>
+    ISO: <span id="stat-iso">Auto</span> | FOCUS: <span id="stat-focus">Auto</span>
+  </div>
+  <div id="rec-indicator">● REC <span id="rec-timer">00:00</span> (<span id="rec-frames">0</span>f)</div>
+  <div id="exp-progress-wrap"><div id="exp-progress-bar"></div></div>
+</div>
+
+<!-- Fixed Action Bar -->
+<div id="action-bar">
+  <button class="act-btn" id="btn-start-cam">Start Cam</button>
+  <button class="act-btn" id="btn-photo" disabled>Save Frame</button>
+  <button class="act-btn" id="btn-record" disabled>● Record Video</button>
+</div>
+
+<div id="controls">
+  <div id="warning-msg"></div>
+
+  <!-- Exposure Duration per Frame -->
+  <div class="control-row">
+    <div class="control-header">
+      <span>Exposure Time per Video Frame (0.5s – 10.0s)</span>
+      <span class="control-val" id="val-exp">5.0 s (1 frame / 5s)</span>
+    </div>
+    <input type="range" id="slider-exp" min="0.5" max="10.0" step="0.5" value="5.0">
+  </div>
+
+  <!-- Playback FPS & Format -->
+  <div class="grid-2">
+    <div class="control-row">
+      <div class="control-header"><span>Output Video FPS</span></div>
+      <select id="select-fps">
+        <option value="1">1 FPS (1 frame = 1.00s)</option>
+        <option value="5">5 FPS (1 frame = 0.20s)</option>
+        <option value="12">12 FPS (1 frame = 0.083s)</option>
+        <option value="24" selected>24 FPS (1 frame = 0.042s)</option>
+        <option value="30">30 FPS (1 frame = 0.033s)</option>
+      </select>
+    </div>
+    <div class="control-row">
+      <div class="control-header"><span>Storage / Bitrate</span></div>
+      <select id="select-bitrate">
+        <option value="500000">Ultra Low (0.5 Mbps)</option>
+        <option value="1500000" selected>Compact (1.5 Mbps)</option>
+        <option value="4000000">Balanced (4.0 Mbps)</option>
+      </select>
+    </div>
+  </div>
+
+  <!-- ISO Control -->
+  <div class="control-row">
+    <div class="control-header">
+      <span>ISO Sensitivity (Hardware + Digital Gain)</span>
+      <span class="control-val" id="val-iso">Auto</span>
+    </div>
+    <input type="range" id="slider-iso" min="0" max="6400" step="100" value="0">
+  </div>
+
+  <!-- Focus Control -->
+  <div class="control-row">
+    <div class="control-header">
+      <span>Manual Focus (0.0 = Infinity / Stars, 1.0 = Macro)</span>
+      <span class="control-val" id="val-focus">Auto</span>
+    </div>
+    <input type="range" id="slider-focus" min="-0.05" max="1.0" step="0.01" value="-0.05">
+  </div>
+
+  <!-- Camera Lens -->
+  <div class="control-row">
+    <div class="control-header"><span>Camera Lens</span></div>
+    <select id="select-camera">
+      <option value="environment">Back Camera</option>
+      <option value="user">Front Camera</option>
+    </select>
+  </div>
+</div>
+
+<script>
+  const video = document.getElementById('raw-video');
+  const canvas = document.getElementById('output-canvas');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+  const startOverlay = document.getElementById('start-overlay');
+  const bigStartBtn = document.getElementById('big-start-btn');
+  const progressBar = document.getElementById('exp-progress-bar');
+
+  const sliderExp = document.getElementById('slider-exp');
+  const sliderIso = document.getElementById('slider-iso');
+  const sliderFocus = document.getElementById('slider-focus');
+  const selectFps = document.getElementById('select-fps');
+  const selectCamera = document.getElementById('select-camera');
+  const selectBitrate = document.getElementById('select-bitrate');
+
+  const valExp = document.getElementById('val-exp');
+  const valIso = document.getElementById('val-iso');
+  const valFocus = document.getElementById('val-focus');
+
+  const statExp = document.getElementById('stat-exp');
+  const statFrames = document.getElementById('stat-frames');
+  const statDur = document.getElementById('stat-dur');
+  const statFps = document.getElementById('stat-fps');
+  const statIso = document.getElementById('stat-iso');
+  const statFocus = document.getElementById('stat-focus');
+  const hwStatus = document.getElementById('hw-status');
+  const warningMsg = document.getElementById('warning-msg');
+
+  const btnStartCam = document.getElementById('btn-start-cam');
+  const btnPhoto = document.getElementById('btn-photo');
+  const btnRecord = document.getElementById('btn-record');
+  const recIndicator = document.getElementById('rec-indicator');
+  const recTimer = document.getElementById('rec-timer');
+  const recFrames = document.getElementById('rec-frames');
+
+  let stream = null;
+  let videoTrack = null;
+  let capabilities = {};
+  let animationId = null;
+
+  let targetExposureMs = 5000;
+  let digitalGain = 1.0;
+
+  // Discrete Frame Integration Buffers
+  let bucketStartTime = 0;
+  let bucketCount = 0;
+  let rAcc = null, gAcc = null, bAcc = null;
+  let rPeak = null, gPeak = null, bPeak = null;
+  let hasCompletedFrame = false;
+
+  // Stored Discrete Exposure Frames (ImageData objects)
+  let storedFrames = [];
+  let isRecording = false;
+  let isEncoding = false;
+  let recStartTime = 0;
+  let recInterval = null;
+
+  function showWarning(text) {
+    warningMsg.textContent = text;
+    warningMsg.style.display = 'block';
+  }
+
+  function updateFrameStats() {
+    const fps = parseInt(selectFps.value, 10);
+    const count = storedFrames.length;
+    const outDur = (count / fps).toFixed(3);
+    statFrames.textContent = count;
+    statDur.textContent = `${outDur}s`;
+    statFps.textContent = fps;
+    recFrames.textContent = count;
+  }
+
+  function resetBucket(w, h, now) {
+    const pixelCount = w * h;
+    if (!rAcc || rAcc.length !== pixelCount) {
+      rAcc = new Float32Array(pixelCount);
+      gAcc = new Float32Array(pixelCount);
+      bAcc = new Float32Array(pixelCount);
+      rPeak = new Uint8Array(pixelCount);
+      gPeak = new Uint8Array(pixelCount);
+      bPeak = new Uint8Array(pixelCount);
+    } else {
+      rAcc.fill(0);
+      gAcc.fill(0);
+      bAcc.fill(0);
+      rPeak.fill(0);
+      gPeak.fill(0);
+      bPeak.fill(0);
+    }
+    bucketCount = 0;
+    bucketStartTime = now;
+  }
+
+  async function initCamera() {
+    if (window.location.protocol === 'file:' || window.location.protocol === 'content:') {
+      showWarning('Note: Android file viewers block camera permissions. Open via Acode (Play button -> localhost) or HTTPS.');
+    }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showWarning('Camera API unavailable here. Open via http://localhost or HTTPS.');
+      return;
+    }
+
+    if (stream) {
+      stream.getTracks().forEach(t => t.stop());
+    }
+    if (animationId) cancelAnimationFrame(animationId);
+
+    const facingMode = selectCamera.value;
+    try {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: facingMode }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false
+        });
+      } catch (e) {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      }
+
+      video.srcObject = stream;
+      video.setAttribute('playsinline', '');
+      video.muted = true;
+
+      await new Promise((resolve) => {
+        if (video.readyState >= 1) return resolve();
+        video.onloadedmetadata = () => resolve();
+      });
+
+      await video.play();
+
+      const w = video.videoWidth || 640;
+      const h = video.videoHeight || 480;
+      canvas.width = w;
+      canvas.height = h;
+      hasCompletedFrame = false;
+      resetBucket(w, h, performance.now());
+
+      startOverlay.style.display = 'none';
+      btnPhoto.disabled = false;
+      btnRecord.disabled = false;
+      btnStartCam.textContent = 'Reset Cam';
+
+      videoTrack = stream.getVideoTracks()[0];
+      capabilities = videoTrack.getCapabilities ? videoTrack.getCapabilities() : {};
+      hwStatus.textContent = 'Live (' + (parseFloat(sliderExp.value).toFixed(1)) + 's/frame)';
+
+      applyHardwareControls();
+      renderLoop();
+    } catch (err) {
+      startOverlay.style.display = 'flex';
+      showWarning('Camera Error: ' + err.message + '. Open this file inside Acode app and tap Play (▶) to run on localhost.');
+    }
+  }
+
+  async function applyHardwareControls() {
+    if (!videoTrack || !videoTrack.applyConstraints) return;
+    const advanced = {};
+
+    const expSec = parseFloat(sliderExp.value);
+    targetExposureMs = expSec * 1000;
+    if (capabilities.exposureTime) {
+      const minExp = capabilities.exposureTime.min || 100;
+      const maxExp = capabilities.exposureTime.max || 1000000;
+      advanced.exposureMode = 'manual';
+      advanced.exposureTime = Math.min(maxExp, Math.max(minExp, expSec * 1e6));
+    }
+
+    const isoVal = parseInt(sliderIso.value, 10);
+    if (isoVal === 0) {
+      digitalGain = 1.0;
+      if (capabilities.iso) advanced.iso = capabilities.iso.min || 100;
+    } else {
+      if (capabilities.iso) {
+        const clampedIso = Math.min(capabilities.iso.max, Math.max(capabilities.iso.min, isoVal));
+        advanced.iso = clampedIso;
+        digitalGain = isoVal > clampedIso ? (isoVal / clampedIso) : 1.0;
+      } else {
+        digitalGain = 1.0 + (isoVal / 1600);
+      }
+    }
+
+    const focusVal = parseFloat(sliderFocus.value);
+    if (focusVal < 0) {
+      if (capabilities.focusMode && capabilities.focusMode.includes('continuous')) {
+        advanced.focusMode = 'continuous';
+      }
+    } else {
+      if (capabilities.focusMode && capabilities.focusMode.includes('manual')) {
+        advanced.focusMode = 'manual';
+      }
+      if (capabilities.focusDistance) {
+        const minF = capabilities.focusDistance.min || 0;
+        const maxF = capabilities.focusDistance.max || 1;
+        advanced.focusDistance = minF + focusVal * (maxF - minF);
+      }
+    }
+
+    if (Object.keys(advanced).length > 0) {
+      try {
+        await videoTrack.applyConstraints({ advanced: [advanced] });
+      } catch (e) {}
+    }
+  }
+
+  const offscreen = document.createElement('canvas');
+  const offCtx = offscreen.getContext('2d', { willReadFrequently: true });
+
+  function renderLoop() {
+    if (!isEncoding && video.readyState >= 2 && video.videoWidth > 0) {
+      const w = video.videoWidth;
+      const h = video.videoHeight;
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+        resetBucket(w, h, performance.now());
+      }
+      if (offscreen.width !== w || offscreen.height !== h) {
+        offscreen.width = w;
+        offscreen.height = h;
+      }
+
+      offCtx.drawImage(video, 0, 0, w, h);
+      const now = performance.now();
+
+      const imgData = offCtx.getImageData(0, 0, w, h).data;
+      const pixelCount = w * h;
+
+      if (!rAcc || rAcc.length !== pixelCount) {
+        resetBucket(w, h, now);
+      }
+
+      for (let p = 0, i = 0; p < pixelCount; p++, i += 4) {
+        const r = imgData[i];
+        const g = imgData[i + 1];
+        const b = imgData[i + 2];
+        rAcc[p] += r;
+        gAcc[p] += g;
+        bAcc[p] += b;
+        if (r > rPeak[p]) rPeak[p] = r;
+        if (g > gPeak[p]) gPeak[p] = g;
+        if (b > bPeak[p]) bPeak[p] = b;
+      }
+      bucketCount++;
+
+      const elapsed = now - bucketStartTime;
+      const pct = Math.min(100, (elapsed / targetExposureMs) * 100);
+      progressBar.style.width = pct + '%';
+
+      if (!hasCompletedFrame) {
+        ctx.drawImage(offscreen, 0, 0, w, h);
+      }
+
+      if (elapsed >= targetExposureMs && bucketCount > 0) {
+        const outImg = ctx.createImageData(w, h);
+        const out = outImg.data;
+        const gain = digitalGain;
+        const trailWeight = bucketCount > 2 ? 0.35 : 0.0;
+        const avgWeight = 1.0 - trailWeight;
+
+        for (let p = 0, i = 0; p < pixelCount; p++, i += 4) {
+          let rFinal = ((rAcc[p] / bucketCount) * avgWeight + rPeak[p] * trailWeight) * gain;
+          let gFinal = ((gAcc[p] / bucketCount) * avgWeight + gPeak[p] * trailWeight) * gain;
+          let bFinal = ((bAcc[p] / bucketCount) * avgWeight + bPeak[p] * trailWeight) * gain;
+
+          out[i] = rFinal > 255 ? 255 : rFinal;
+          out[i + 1] = gFinal > 255 ? 255 : gFinal;
+          out[i + 2] = bFinal > 255 ? 255 : bFinal;
+          out[i + 3] = 255;
+        }
+
+        ctx.putImageData(outImg, 0, 0);
+        hasCompletedFrame = true;
+
+        // Store the exact completed ImageData frame in memory
+        if (isRecording) {
+          storedFrames.push(outImg);
+          updateFrameStats();
+        }
+
+        resetBucket(w, h, now);
+        progressBar.style.width = '0%';
+      }
+    }
+    animationId = requestAnimationFrame(renderLoop);
+  }
+
+
+  // ---- Save helper: native (Android app) uses MediaStore; browser falls back to download link ----
+  function blobToBase64(blob) {
+    return new Promise((res, rej) => {
+      const r = new FileReader();
+      r.onload = () => res(String(r.result).split(',')[1]);
+      r.onerror = () => rej(r.error);
+      r.readAsDataURL(blob);
+    });
+  }
+  async function saveBlob(blob, filename) {
+    const cap = window.Capacitor;
+    if (cap && cap.isNativePlatform && cap.isNativePlatform()) {
+      try {
+        const MediaSaver = cap.registerPlugin('MediaSaver');
+        const data = await blobToBase64(blob);
+        const r = await MediaSaver.save({ data, name: filename, mime: blob.type || 'application/octet-stream' });
+        showWarning('Saved to ' + (r.where || 'gallery') + ': ' + filename);
+        return;
+      } catch (e) {
+        showWarning('Save failed: ' + (e && e.message ? e.message : e));
+        return;
+      }
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.style.display = 'none';
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(url); }, 500);
+  }
+
+  function snapPhoto() {
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      saveBlob(blob, `AstroCam_${sliderExp.value}s_${Date.now()}.jpg`);
+    }, 'image/jpeg', 0.92);
+  }
+
+  // Compiles ONLY the captured N frames at exact target FPS (e.g., 2 frames @ 24fps = 0.083s video)
+  async function compileFramesToVideo(frames, fps, bitrate) {
+    if (frames.length === 0) {
+      alert('0 exposure frames completed! Wait at least ' + sliderExp.value + 's for the first frame to finish before stopping.');
+      return;
+    }
+
+    isEncoding = true;
+    btnRecord.disabled = true;
+    btnRecord.textContent = `Encoding ${frames.length}f @ ${fps}fps...`;
+
+    const encCanvas = document.createElement('canvas');
+    encCanvas.width = frames[0].width;
+    encCanvas.height = frames[0].height;
+    const encCtx = encCanvas.getContext('2d');
+
+    // Paint frame 0 before starting stream
+    encCtx.putImageData(frames[0], 0, 0);
+
+    const encStream = encCanvas.captureStream(0);
+    const encTrack = encStream.getVideoTracks()[0];
+
+    const mimeTypes = [
+      'video/mp4;codecs=avc1',
+      'video/mp4',
+      'video/webm;codecs=vp9',
+      'video/webm'
+    ];
+    let chosenMime = '';
+    for (const m of mimeTypes) {
+      if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m)) {
+        chosenMime = m;
+        break;
+      }
+    }
+
+    const options = { videoBitsPerSecond: bitrate };
+    if (chosenMime) options.mimeType = chosenMime;
+
+    const recorder = new MediaRecorder(encStream, options);
+    const chunks = [];
+    recorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) chunks.push(e.data);
+    };
+
+    const donePromise = new Promise((resolve) => {
+      recorder.onstop = resolve;
+    });
+
+    recorder.start();
+
+    const frameIntervalMs = 1000 / fps; // e.g. 41.67 ms per frame at 24 FPS
+
+    for (let i = 0; i < frames.length; i++) {
+      encCtx.putImageData(frames[i], 0, 0);
+      if (encTrack && typeof encTrack.requestFrame === 'function') {
+        encTrack.requestFrame();
+      }
+      await new Promise((r) => setTimeout(r, frameIntervalMs));
+    }
+
+    recorder.stop();
+    await donePromise;
+
+    const isMp4 = (recorder.mimeType || '').includes('mp4');
+    const ext = isMp4 ? 'mp4' : 'webm';
+    const blob = new Blob(chunks, { type: recorder.mimeType || 'video/mp4' });
+    const durSec = (frames.length / fps).toFixed(2);
+    await saveBlob(blob, `AstroCam_${frames.length}frames_${fps}fps_${durSec}s_${Date.now()}.${ext}`);
+
+    isEncoding = false;
+    btnRecord.disabled = false;
+    btnRecord.textContent = '● Record Video';
+  }
+
+  async function toggleRecording() {
+    if (isEncoding) return;
+
+    if (!isRecording) {
+      storedFrames = [];
+      updateFrameStats();
+
+      if (canvas.width > 0) {
+        resetBucket(canvas.width, canvas.height, performance.now());
+      }
+
+      isRecording = true;
+      btnRecord.textContent = '■ Stop & Compile';
+      btnRecord.classList.add('recording');
+      recIndicator.style.display = 'block';
+      recStartTime = Date.now();
+      recInterval = setInterval(() => {
+        const secs = Math.floor((Date.now() - recStartTime) / 1000);
+        const m = String(Math.floor(secs / 60)).padStart(2, '0');
+        const s = String(secs % 60).padStart(2, '0');
+        recTimer.textContent = `${m}:${s}`;
+      }, 250);
+    } else {
+      isRecording = false;
+      btnRecord.classList.remove('recording');
+      recIndicator.style.display = 'none';
+      clearInterval(recInterval);
+
+      const fps = parseInt(selectFps.value, 10);
+      const bitrate = parseInt(selectBitrate.value, 10);
+      await compileFramesToVideo(storedFrames, fps, bitrate);
+    }
+  }
+
+  sliderExp.addEventListener('input', () => {
+    const v = parseFloat(sliderExp.value).toFixed(1);
+    valExp.textContent = `${v} s (1 frame / ${v}s)`;
+    statExp.textContent = `${v}s`;
+    hwStatus.textContent = `Live (${v}s/frame)`;
+    applyHardwareControls();
+  });
+
+  selectFps.addEventListener('change', updateFrameStats);
+
+  sliderIso.addEventListener('input', () => {
+    const v = parseInt(sliderIso.value, 10);
+    const label = v === 0 ? 'Auto' : `ISO ${v}`;
+    valIso.textContent = label;
+    statIso.textContent = v === 0 ? 'Auto' : v;
+    applyHardwareControls();
+  });
+
+  sliderFocus.addEventListener('input', () => {
+    const v = parseFloat(sliderFocus.value);
+    const label = v < 0 ? 'Auto' : (v === 0 ? '0.00 (∞)' : v.toFixed(2));
+    valFocus.textContent = label;
+    statFocus.textContent = label;
+    applyHardwareControls();
+  });
+
+  selectCamera.addEventListener('change', () => {
+    if (stream) initCamera();
+  });
+
+  bigStartBtn.addEventListener('click', initCamera);
+  btnStartCam.addEventListener('click', initCamera);
+  btnPhoto.addEventListener('click', snapPhoto);
+  btnRecord.addEventListener('click', toggleRecording);
+</script>
+</body>
+</html>

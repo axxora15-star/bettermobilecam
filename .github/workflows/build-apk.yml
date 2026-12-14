@@ -1,0 +1,53 @@
+name: Build AstroCam Dual-Mode APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Install Capacitor dependencies & create Android project
+        run: |
+          npm install
+          npx cap add android
+
+      - name: Configure Permissions, DocumentFile & Native Dual-Engine Bridge
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          sed -i 's|<application|<uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />\n    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />\n    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />\n    <uses-feature android:name="android.hardware.camera" android:required="true" />\n    <uses-feature android:name="android.hardware.camera.manual_sensor" android:required="false" />\n    <application|' "$MANIFEST"
+          
+          BUILD_GRADLE="android/app/build.gradle"
+          sed -i 's|dependencies {|dependencies {\n    implementation "androidx.documentfile:documentfile:1.0.1"|' "$BUILD_GRADLE"
+          
+          cp native_patch/MainActivity.java android/app/src/main/java/com/astrocam/truefps/MainActivity.java
+          npx cap sync android
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload AstroCam Dual-Mode APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AstroCam-DualExp-Debug-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk

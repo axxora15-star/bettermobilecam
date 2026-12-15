@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.AstroCam" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/astro_black</item>
+        <item name="android:statusBarColor">@color/astro_black</item>
+        <item name="android:navigationBarColor">@color/astro_black</item>
+    </style>
+</resources>

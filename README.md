@@ -1,37 +1,48 @@
-# AstroCam PC Link
+# AstroCam
 
-Pulls photos, videos and RAW (.acraw) files from the AstroCam phone app **over a USB cable**.
+Night-sky camera app: real long exposures (Camera2), star trails, time-lapse video, plus a Classic frame-blend mode.
 
-## Get the Windows EXE and the HTML (no tools needed)
-1. Push this whole folder to a GitHub repo (include the hidden `.github` folder).
-2. Open the repo's **Actions** tab -> **Build Windows EXE** (runs on every push, or press *Run workflow*).
-3. When green, download the artifacts:
-   - **AstroCam-PC-Link-exe** -> `AstroCam-PC-Link.exe` (portable, adb is bundled inside)
-   - **AstroCam-PC-Link-html** -> `astrocam-pc-link.html`, `usb-connect.bat`, adb files
+## Build the APK on GitHub (no Android Studio needed)
 
-## Using it
-1. Phone: Settings -> Developer options -> **USB debugging** ON. Plug in the cable, accept "Allow USB debugging".
-2. Phone: AstroCam -> Wi-Fi button -> **Start PC link** (shows a PIN).
-3. PC: open **AstroCam PC Link.exe**, wait for the green "connected by USB" line, type the PIN.
-   (HTML version: double-click `usb-connect.bat` first, then open the .html in Chrome/Edge, type the PIN, Connect.)
-4. **Extract N DNGs...** asks for the destination folder every time and shows a frame-by-frame progress bar.
+1. Push this whole folder to a GitHub repository (the `.github` folder must be included; it is hidden on some systems, so check it uploaded).
+2. Open the repo's **Actions** tab. The **Build APK** workflow runs on every push (or press *Run workflow*).
+3. When it turns green, open the run and download **AstroCam-debug-apk** under *Artifacts*. Unzip it and install `app-debug.apk` on your phone.
 
-The phone only listens on its loopback address, so the link works through the cable and not over Wi-Fi.
+## What the app does
 
-## Live stacking (PC only)
-1. Connect as above and keep AstroCam open on the phone, on a tripod, camera running.
-2. Press **Start live stacking**. The app takes one base image and waits.
-3. Tweak it: **Select eyepiece area** (drag from the centre to the edge), set the **Star threshold**, **Mark star** for missed stars, **Eraser** for wrong circles. At least 5 stars are needed.
-4. Press **Start stacking**. On the live preview, green circles are base stars that were found and red dashed ones were missed. The log shows what happened to every frame.
-5. Save as FITS, XISF, TIFF (16-bit or 32-bit float), all unstretched, or PNG/JPEG as shown on screen.
+- Asks for **Camera** permission when it opens (and again from the setup screen if you denied it).
+- Night sky mode drives the sensor shutter itself, stacks sub-frames and shows a live countdown. Tap the shutter again to cancel.
+- Every exposure has a watchdog, so the UI can no longer hang waiting for the camera.
+- Photos and videos save to the folder you pick, or to Pictures/AstroCam and Movies/AstroCam if you skip the folder.
 
-**New base image** repeats steps 2 to 4 and clears the stack (save first). Changing the exposure does the same. **Reset stack** restarts from the current base image.
+## Layout
 
-Uses the phone's preview stream (up to about 1 MP, 8-bit, sent uncompressed), not full-resolution RAW.
-Manual tracking: you can re-aim between frames. The orange box follows the chosen sky; keep it in view. HTML version: keep `live.js` next to the `.html`.
+- `app/src/main/assets/index.html` the whole UI
+- `app/src/main/java/com/astrocam/app/CameraEngine.kt` Camera2 long exposure + stacking
+- `app/src/main/java/com/astrocam/app/MainActivity.kt` WebView, permissions, JS bridge
+- `app/src/main/java/com/astrocam/app/VideoEncoder.kt` JPEG frames to MP4
+- `app/src/main/java/com/astrocam/app/Storage.kt` folder / MediaStore saving
 
-### RAW, pause and recentring
-- Frames are linear RAW (2x2 Bayer cell = one pixel) when the phone supports it; the status line shows RAW or preview.
-- Exposure slider: 0.4 to 32 s (limited by the phone's sensor; the status line shows the real value).
-- Click the preview to mark the DSO. After about 12 s the drift is measured, a blue target shows where to put it, and an alert sounds before it leaves.
-- Pause stacking while recentring, then Resume.
+## New in this version
+
+- **No gap between video exposures.** The next exposure is queued before the previous one is processed, and stacking/saving runs on a background thread.
+- **Raw (DNG).** Shutter chip -> *Raw*: `DNG` saves .dng photos and DNG-folder videos; `DNG video (.acraw)` packs a raw video into one file. Needs a phone whose camera reports RAW capability.
+- **Extract DNGs.** Wi-Fi button -> *Extract DNGs from .acraw*. Pick the .acraw, then pick the destination folder (asked every time). A progress bar shows how many frames are done.
+- **PC link (USB cable only).** Wi-Fi button -> *Start PC link*. Connect the phone to the PC with a USB cable (Developer options -> USB debugging on), open **AstroCam PC Link** (the .exe, or the .html) and type the PIN. The phone server only listens on the phone's loopback address, so it is reachable through the cable and not over Wi-Fi. Adds the INTERNET permission (only used while the link is on).
+- `app/src/main/java/com/astrocam/app/Link.kt` the .acraw format + the small PC-link server
+
+## Version 1.1 changes
+
+- The idle live preview is locked to a 0.4 s exposure (ISO and focus still apply). While recording or taking a photo the screen shows the real exposure you set.
+- RAW photo / RAW video: the preview now comes from the same exposure as the RAW frame, so it no longer freezes or glitches.
+- Extracting DNGs asks for the output folder each time and shows frame-by-frame progress.
+- PC link works over the USB cable (adb forward) instead of Wi-Fi.
+
+## Version 1.2: Crop mode
+
+- Shutter-row chip **Crop**: Full, Free, 1:1, 4:3, 3:4, 16:9, 9:16. A box appears on the viewfinder: drag it to move, drag a corner to resize.
+- Works for photos, stacked video and **RAW**. A cropped DNG / .acraw frame contains only the chosen area (smaller files, faster writing).
+- While recording / capturing, the screen shows the cropped area at the exposure you set.
+- Crop edges are snapped to the sensor grid (position even, size a multiple of 16) so the Bayer pattern and the video encoder stay happy.
+- Cropped RAW frames are written by `CropDng.kt` (Android's DngCreator refuses images smaller than the sensor). They contain the colour matrices, black/white level and white balance, but not the lens-shading map, so a little vignetting may remain. With Crop = Full the normal DngCreator path is used, unchanged.
+- Fixes: a RAW frame that is dropped because the phone is busy is now reported instead of silently lost; RAW preview during recording (v1.1) shares the same crop.

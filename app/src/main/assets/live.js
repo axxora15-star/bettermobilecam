@@ -569,7 +569,7 @@ if (typeof document !== 'undefined') (() => {
       gain: ref.sky.map((v, c) => level0.field ? (v - level0.ped) / (level0[c] - level0.ped) : 1), weight: 1 / (noise * noise * fwhm * fwhm) };
     Stack.add(S, rec, el('lvclip').checked, floor * floor * 4);
     history.push(rec); fwhms.push(fwhm);
-    if (history.length > 8) history.shift();
+    if (history.length > (window.liveUndo || 8)) history.shift();
     el('lvundo').disabled = false; used++;
     drawStack();
     return noise;

@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>
+:root { --bg:#0b0d12; --panel:#14171e; --line:#232734; --text:#eceef2; --mute:#8a91a0; --amber:#ffc23d; --green:#34d399; --red:#ff453a; }
+* { box-sizing: border-box; }
+body { margin:0; padding:24px; background:var(--bg); color:var(--text); font:14px system-ui,Segoe UI,Roboto,sans-serif; }
+h1 { margin:0 0 4px; font-size:22px; } .sub { color:var(--mute); margin-bottom:18px; line-height:1.5; }
+.card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:14px; }
+.row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+input[type=text] { background:#0b0d12; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:9px 10px; }
+button { background:#222735; color:var(--text); border:0; border-radius:8px; padding:9px 14px; font-weight:600; cursor:pointer; }
+button.primary { background:var(--amber); color:#15110a; } button:disabled { opacity:.4; cursor:default; }
+label { color:var(--mute); display:flex; gap:6px; align-items:center; }
+#status { margin:8px 0 0; min-height:20px; } .ok { color:var(--green); } .err { color:var(--red); } .warn { color:var(--amber); } .mute { color:var(--mute); }
+table { width:100%; border-collapse:collapse; } td,th { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); }
+th { color:var(--mute); font-weight:500; } td.n { word-break:break-all; }
+.bar { height:10px; background:#0b0d12; border-radius:6px; overflow:hidden; margin-top:10px; } .bar i { display:block; height:100%; width:0; background:var(--amber); transition:width .12s; }
+#progtxt { margin-top:6px; min-height:18px; color:var(--mute); font-variant-numeric:tabular-nums; }
+.dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:var(--mute); margin-right:8px; }
+.dot.ready { background:var(--green); } .dot.warn { background:var(--amber); } .dot.bad { background:var(--red); }
+#lvtools button[aria-pressed=true] { background:var(--amber); color:#15110a; }
+#lvlog div { padding:5px 0; border-top:1px solid var(--line); }
+[hidden] { display:none !important; }
+code { background:#0b0d12; padding:2px 6px; border-radius:6px; }
+body { padding:10px; }
+button,select { min-height:40px; } #lvfull { display:none; } .card { padding:10px; }
+</style></head><body>
+<div class="row" style="margin-bottom:10px"><span id="saved" class="mute">Set focus and ISO on the camera screen first.</span></div>
+<div class="card">
+  <div class="row">
+    <b>Live stacking</b>
+    <button class="primary" id="lvstart" disabled>Start live stacking</button>
+    <button class="primary" id="lvgo" hidden disabled>Start stacking</button><button id="lvrebase" hidden>New base image</button><button id="lvpause">Pause stacking</button><button id="lvundo" disabled>Undo last frame</button><button id="lvreset">Reset stack</button><button id="lvall">Remove area</button>
+    <select id="lvfmt"><option value="fits">FITS (32-bit float)</option><option value="xisf">XISF (32-bit float)</option><option value="tif32">TIFF 32-bit float</option><option value="tif16">TIFF 16-bit</option><option value="png">PNG (stretched)</option><option value="jpg">JPEG (stretched)</option></select><button id="lvsave">Save stack</button>
+  </div>
+  <div class="mute" id="lvhint" style="margin-top:6px">Connect the phone to enable live stacking.</div>
+  <div class="row" style="margin-top:10px">
+    <label>Exposure <input type="range" id="lvexp" min="0" max="9" step="1" value="1"> <b id="lvexpv">0.5 s</b></label>
+    <label>Star threshold <input type="range" id="lvsens" min="3" max="12" step="0.5" value="5"></label>
+    <label>Preview brightness <input type="range" id="lvbright" min="1" max="8" step="0.5" value="2"></label>
+    <label>Stretch <input type="range" id="lvstretch" min="1" max="60" value="12"></label>
+    <label><input type="checkbox" id="lvclip" checked> Remove planes/satellites</label>
+    <label><input type="checkbox" id="lvcrop"> Output selected area only</label>
+    <label><input type="checkbox" id="lvsound" checked> Alert sound</label>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <label>Stacked view <select id="lvsize"><option value="small">Small</option><option value="large">Large</option></select></label>
+    <button id="lvfull">Full screen</button>
+    <label><input type="checkbox" id="lvflat" checked> Remove sky glow</label>
+    <label><input type="checkbox" id="lvsmooth" checked> Smooth faint noise</label>
+  </div>
+  <div id="lvtools" class="row" hidden style="margin-top:10px">
+    <button data-tool="move" aria-pressed="true">Move / mark DSO</button><button data-tool="area" aria-pressed="false">Select eyepiece area</button>
+    <button data-tool="mark" aria-pressed="false">Mark star</button><button data-tool="erase" aria-pressed="false">Eraser</button>
+    <button id="lvmarks">Reset marks</button><select id="lvzoom" aria-label="Zoom"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select>
+    <span class="mute">Eyepiece area: drag from its centre to its edge. Yellow = found, blue = marked by you.</span>
+  </div>
+  <div id="lvinfo" class="mute" style="margin-top:8px">Press Start live stacking to take the base image.</div>
+  <div id="lvalert" hidden style="margin-top:8px;padding:8px 12px;border-radius:8px;background:var(--red);color:#fff;font-weight:600"></div>
+  <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px;align-items:flex-start">
+    <div style="flex:1;min-width:260px"><div class="mute" id="lvprevcap">Camera preview</div><div style="overflow:auto;max-height:70vh"><canvas id="lvprev" style="max-width:100%;max-height:38vh;cursor:crosshair;background:#000"></canvas></div></div>
+    <div id="lvstackbox" style="flex:1;min-width:260px"><div class="mute">Stacked result</div><canvas id="lvstack" style="max-width:100%;max-height:38vh;background:#000"></canvas></div>
+    <div id="lvbasebox" style="flex:1;min-width:260px"><div class="mute">Base image (green circles = stars being followed)</div><canvas id="lvbase" style="max-width:100%;max-height:38vh;background:#000"></canvas></div>
+  </div>
+  <div class="mute" style="margin-top:10px">Stacking log (newest first)</div>
+  <div id="lvlog" style="max-height:220px;overflow:auto;font-size:13px"></div>
+</div>
+
+<script>
+window.liveUndo = 2;   // each undo step holds a whole frame: phones have less memory than PCs
+const url = (p, q) => p + '?' + new URLSearchParams(q);   // frames come straight from this phone's camera
+const saved = (t) => { document.getElementById('saved').textContent = t; };
+// Files made by live.js are handed to Android, since a WebView ignores download links.
+HTMLAnchorElement.prototype.click = function () {
+  const name = this.download, b = window.AndroidBridge;
+  fetch(this.href).then((r) => r.blob()).then(async (blob) => {
+    saved('Saving ' + name + '…');
+    if (!b.beginSave(name, blob.type || 'application/octet-stream')) throw new Error('cannot create the file');
+    for (let o = 0; o < blob.size; o += 786432) {
+      const data = await new Promise((done, fail) => { const r = new FileReader(); r.onload = () => done(r.result.split(',')[1]); r.onerror = fail; r.readAsDataURL(blob.slice(o, o + 786432)); });
+      if (!b.appendSave(data)) throw new Error('write failed');
+    }
+    const res = b.finishSave();
+    saved(res.startsWith('SAVED:') ? 'Saved ' + res.slice(6) : res);
+  }).catch((e) => saved('Save failed: ' + e.message));
+};
+</script>
+<script src="live.js"></script>
+<script>
+liveEnable(true);
+window.stopStacking = () => {     // leaving the mode: stop asking for frames, keep the stack
+  const b = document.getElementById('lvstart');
+  if (b.textContent === 'Stop') b.click();
+};
+</script>
+</body></html>

@@ -628,6 +628,7 @@ if (typeof document !== 'undefined') (() => {
 
   /** Fetches frames: just one for the base image, then continuously while stacking. */
   async function loop(mine) {
+    let stale = phase === 'grab';   // the phone can answer first with a leftover frame: never use it as the base
     while (mine === token && phase !== 'setup') {
       try {
         const r = await fetch(url('/live', { after: seq, exp: exposure() }));
@@ -637,6 +638,7 @@ if (typeof document !== 'undefined') (() => {
         const f = decode(await r.arrayBuffer());
         if (mine !== token) return;
         seq = f.seq;
+        if (stale) { stale = false; continue; }
         if (phase === 'grab') {
           frame = f; base = { f, auto: detectIn(f), added: [], erased: [] };
           setPhase('setup'); drawPreview();

@@ -1259,6 +1259,8 @@ function boot() {
   }
 }
 boot();
+/* Shared with the Live stacking panel script below (it lives outside this closure). */
+window.__astro = { $, hasBridge, busy, setEngine, toast, getEngine: () => engineMode };
 })();
 </script>
 <iframe id="stackframe" title="Live stacking" style="display:none;position:fixed;left:0;width:100%;border:0;z-index:40;background:#0b0d12"></iframe>
@@ -1266,6 +1268,9 @@ boot();
 <script>
 /* Live stacking is the third mode: its panel covers everything under the top bar. */
 (() => {
+  const A = window.__astro;
+  if (!A) { console.error('AstroCam: main script did not start, Live stacking unavailable'); return; }
+  const { $, hasBridge, busy, setEngine, toast, getEngine } = A;
   const f = $('stackframe'), preview = window.onNativePreviewFrame;
   const real = $('btn-mode-real'), classic = $('btn-mode-classic'), stack = $('btn-mode-stack');
   let open = false;
@@ -1275,8 +1280,8 @@ boot();
     f.style.display = on ? 'block' : 'none';
     $('btn-grid').style.display = $('btn-link').style.display = on ? 'none' : '';
     stack.className = on ? 'on' : '';
-    real.className = !on && engineMode === 'real' ? 'on' : '';
-    classic.className = !on && engineMode === 'classic' ? 'on classic' : '';
+    real.className = !on && getEngine() === 'real' ? 'on' : '';
+    classic.className = !on && getEngine() === 'classic' ? 'on classic' : '';
     if (on) { const top = $('topbar').getBoundingClientRect().bottom; f.style.top = top + 'px'; f.style.height = 'calc(100% - ' + top + 'px)'; }
     else if (f.contentWindow && f.contentWindow.stopStacking) f.contentWindow.stopStacking();
   }
@@ -1284,7 +1289,7 @@ boot();
     if (open) return;
     if (!hasBridge) { toast('Live stacking needs the AstroCam Android app.'); return; }
     if (busy()) { toast('Finish or stop the current shot first.'); return; }
-    if (engineMode !== 'real') setEngine('real');     // frames come from the Night sky camera
+    if (getEngine() !== 'real') setEngine('real');     // frames come from the Night sky camera
     show(true);
     if (!f.getAttribute('src')) f.src = 'stack.html';
   };

@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>AstroCam PC Link</title>
+<style>
+:root { --bg:#0b0d12; --panel:#14171e; --line:#232734; --text:#eceef2; --mute:#8a91a0; --amber:#ffc23d; --green:#34d399; --red:#ff453a; }
+* { box-sizing: border-box; }
+body { margin:0; padding:24px; background:var(--bg); color:var(--text); font:14px system-ui,Segoe UI,Roboto,sans-serif; }
+h1 { margin:0 0 4px; font-size:22px; } .sub { color:var(--mute); margin-bottom:18px; line-height:1.5; }
+.card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:14px; }
+.row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+input[type=text] { background:#0b0d12; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:9px 10px; }
+button { background:#222735; color:var(--text); border:0; border-radius:8px; padding:9px 14px; font-weight:600; cursor:pointer; }
+button.primary { background:var(--amber); color:#15110a; } button:disabled { opacity:.4; cursor:default; }
+label { color:var(--mute); display:flex; gap:6px; align-items:center; }
+#status { margin:8px 0 0; min-height:20px; } .ok { color:var(--green); } .err { color:var(--red); } .warn { color:var(--amber); } .mute { color:var(--mute); }
+table { width:100%; border-collapse:collapse; } td,th { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); }
+th { color:var(--mute); font-weight:500; } td.n { word-break:break-all; }
+.bar { height:10px; background:#0b0d12; border-radius:6px; overflow:hidden; margin-top:10px; } .bar i { display:block; height:100%; width:0; background:var(--amber); transition:width .12s; }
+#progtxt { margin-top:6px; min-height:18px; color:var(--mute); font-variant-numeric:tabular-nums; }
+.dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:var(--mute); margin-right:8px; }
+.dot.ready { background:var(--green); } .dot.warn { background:var(--amber); } .dot.bad { background:var(--red); }
+#lvtools button[aria-pressed=true] { background:var(--amber); color:#15110a; }
+#lvlog div { padding:5px 0; border-top:1px solid var(--line); }
+[hidden] { display:none !important; }
+code { background:#0b0d12; padding:2px 6px; border-radius:6px; }
+</style>
+</head>
+<body>
+<h1>AstroCam PC Link</h1>
+<div class="sub">Connect the phone to this PC with a <b>USB cable</b>. On the phone: Developer options &rarr; <b>USB debugging</b> ON, then in AstroCam tap the Wi-Fi button &rarr; <b>Start PC link</b> and type the PIN below.</div>
+
+<div class="card">
+  <div class="row" style="margin-bottom:10px"><span id="usbdot" class="dot"></span><span id="usb">Checking USB&hellip;</span></div>
+  <div class="row">
+    <input type="text" id="pin" placeholder="PIN from the phone" size="18" inputmode="numeric" maxlength="8">
+    <button class="primary" id="conn">Connect</button>
+  </div>
+  <div id="status"></div>
+</div>
+
+<div class="card">
+  <div class="row">
+    <button id="pick">Choose save folder on PC</button>
+    <span id="folder" class="mute">none &ndash; files will use normal browser downloads</span>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <label><input type="checkbox" id="auto"> Auto-save new photos/videos from the phone</label>
+  </div>
+  <div class="mute" style="margin-top:8px">Extracting DNGs from an .acraw always asks for the destination folder first.</div>
+  <div class="bar"><i id="prog"></i></div>
+  <div id="progtxt"></div>
+</div>
+
+<div class="card">
+  <div class="row">
+    <b>Live stacking</b>
+    <button class="primary" id="lvstart" disabled>Start live stacking</button>
+    <button class="primary" id="lvgo" hidden disabled>Start stacking</button><button id="lvrebase" hidden>New base image</button><button id="lvpause">Pause stacking</button><button id="lvundo" disabled>Undo last frame</button><button id="lvreset">Reset stack</button><button id="lvall">Remove area</button>
+    <select id="lvfmt"><option value="fits">FITS (32-bit float)</option><option value="xisf">XISF (32-bit float)</option><option value="tif32">TIFF 32-bit float</option><option value="tif16">TIFF 16-bit</option><option value="png">PNG (stretched)</option><option value="jpg">JPEG (stretched)</option></select><button id="lvsave">Save stack</button>
+  </div>
+  <div class="mute" id="lvhint" style="margin-top:6px">Connect the phone to enable live stacking.</div>
+  <div class="row" style="margin-top:10px">
+    <label>Exposure <input type="range" id="lvexp" min="0" max="9" step="1" value="1"> <b id="lvexpv">0.5 s</b></label>
+    <label>Star threshold <input type="range" id="lvsens" min="3" max="12" step="0.5" value="5"></label>
+    <label>Preview brightness <input type="range" id="lvbright" min="1" max="8" step="0.5" value="2"></label>
+    <label>Stretch <input type="range" id="lvstretch" min="1" max="60" value="12"></label>
+    <label><input type="checkbox" id="lvclip" checked> Remove planes/satellites</label>
+    <label><input type="checkbox" id="lvcrop"> Output selected area only</label>
+    <label><input type="checkbox" id="lvsound" checked> Alert sound</label>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <label>Stacked view <select id="lvsize"><option value="small">Small</option><option value="large">Large</option></select></label>
+    <button id="lvfull">Full screen</button>
+    <label><input type="checkbox" id="lvflat" checked> Remove sky glow</label>
+    <label><input type="checkbox" id="lvsmooth" checked> Smooth faint noise</label>
+  </div>
+  <div id="lvtools" class="row" hidden style="margin-top:10px">
+    <button data-tool="move" aria-pressed="true">Move / mark DSO</button><button data-tool="area" aria-pressed="false">Select eyepiece area</button>
+    <button data-tool="mark" aria-pressed="false">Mark star</button><button data-tool="erase" aria-pressed="false">Eraser</button>
+    <button id="lvmarks">Reset marks</button><select id="lvzoom" aria-label="Zoom"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select>
+    <span class="mute">Eyepiece area: drag from its centre to its edge. Yellow = found, blue = marked by you.</span>
+  </div>
+  <div id="lvinfo" class="mute" style="margin-top:8px">Press Start live stacking to take the base image.</div>
+  <div id="lvalert" hidden style="margin-top:8px;padding:8px 12px;border-radius:8px;background:var(--red);color:#fff;font-weight:600"></div>
+  <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px;align-items:flex-start">
+    <div style="flex:1;min-width:260px"><div class="mute" id="lvprevcap">Camera preview</div><div style="overflow:auto;max-height:70vh"><canvas id="lvprev" style="max-width:100%;max-height:38vh;cursor:crosshair;background:#000"></canvas></div></div>
+    <div id="lvstackbox" style="flex:1;min-width:260px"><div class="mute">Stacked result</div><canvas id="lvstack" style="max-width:100%;max-height:38vh;background:#000"></canvas></div>
+    <div id="lvbasebox" style="flex:1;min-width:260px"><div class="mute">Base image (green circles = stars being followed)</div><canvas id="lvbase" style="max-width:100%;max-height:38vh;background:#000"></canvas></div>
+  </div>
+  <div class="mute" style="margin-top:10px">Stacking log (newest first)</div>
+  <div id="lvlog" style="max-height:220px;overflow:auto;font-size:13px"></div>
+</div>
+
+<div class="card">
+  <table>
+    <thead><tr><th>File</th><th>Size</th><th></th></tr></thead>
+    <tbody id="rows"><tr><td colspan="3" class="mute">Not connected.</td></tr></tbody>
+  </table>
+</div>
+
+<script src="live.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const HOST = '127.0.0.1';              // the phone is reached through the USB cable (adb forward)
+const PORT = (window.astroUSB && window.astroUSB.port) || 8765;
+const base = 'http://' + HOST + ':' + PORT;
+let dir = null, pin = '', timer = null, working = false, usbState = { state: 'unknown' };
+const done = new Set(JSON.parse(localStorage.getItem('al_done') || '[]'));
+
+const say = (m, cls) => { $('status').textContent = m; $('status').className = cls || ''; };
+const url = (p, q) => base + p + '?' + new URLSearchParams(Object.assign({ pin }, q || {}));
+const key = (it) => it.time + '|' + it.name;
+const mb = (n) => n >= 0 ? (n / 1048576).toFixed(1) + ' MB' : '?';
+const setProg = (pct, txt) => { $('prog').style.width = Math.max(0, Math.min(100, pct)) + '%'; $('progtxt').textContent = txt || ''; };
+
+/* ---------------------------------------------------------------- USB status */
+function showUsb(s) {
+  usbState = s;
+  const dot = $('usbdot');
+  dot.className = 'dot';
+  let t = '';
+  switch (s.state) {
+    case 'ready': dot.classList.add('ready'); t = 'Phone connected by USB cable (' + s.serial + ')'; break;
+    case 'unauthorized': dot.classList.add('warn'); t = 'Phone found. Tap "Allow USB debugging" on the phone screen.'; break;
+    case 'none': dot.classList.add('bad'); t = 'No phone found. Plug in the USB cable and turn on USB debugging.'; break;
+    case 'noadb': dot.classList.add('bad'); t = 'adb was not found. Reinstall the app, or install Android platform-tools.'; break;
+    case 'error': dot.classList.add('bad'); t = 'USB error: ' + (s.msg || 'unknown'); break;
+    default: t = 'Checking USB\u2026';
+  }
+  $('usb').textContent = t;
+  if (s.state === 'ready' && /^\d{4}$/.test($('pin').value.trim()) && !timer) $('conn').click();
+}
+if (window.astroUSB) {
+  window.astroUSB.get().then(showUsb);
+  window.astroUSB.onChange(showUsb);
+} else {
+  // plain browser: the page cannot run adb itself
+  $('usbdot').className = 'dot warn';
+  $('usb').innerHTML = 'Browser mode: run <code>usb-connect.bat</code> once (or <code>adb forward tcp:8765 tcp:8765</code>), then type the PIN and press Connect.';
+}
+$('pin').oninput = () => {
+  if (/^\d{4}$/.test($('pin').value.trim()) && (!window.astroUSB || usbState.state === 'ready')) $('conn').click();
+};
+
+/* ---------------------------------------------------------------- saving */
+$('pick').onclick = async () => {
+  if (!window.showDirectoryPicker) { say('This viewer cannot pick folders; normal downloads will be used.', 'err'); return; }
+  try { dir = await showDirectoryPicker({ mode: 'readwrite', id: 'astro-save' }); $('folder').textContent = dir.name; }
+  catch (e) { /* cancelled */ }
+};
+
+/** Streams a phone response into a file in `root` (or a browser download). onBytes(got, total) gives progress. */
+async function writeTo(root, sub, name, resp, onBytes) {
+  if (!resp.ok) throw new Error('phone said ' + resp.status);
+  const total = parseInt(resp.headers.get('content-length') || '0', 10) || 0;
+  if (root) {
+    let d = root;
+    if (sub) d = await root.getDirectoryHandle(sub, { create: true });
+    const fh = await d.getFileHandle(name, { create: true });
+    const w = await fh.createWritable();
+    const rd = resp.body.getReader();
+    let got = 0;
+    try {
+      for (;;) {
+        const r = await rd.read();
+        if (r.done) break;
+        await w.write(r.value);
+        got += r.value.length;
+        if (onBytes) onBytes(got, total);
+      }
+      await w.close();
+    } catch (e) {
+      try { await w.abort(); } catch (_) { /* ignore */ }
+      throw e;
+    }
+  } else {
+    const b = await resp.blob();
+    if (onBytes) onBytes(b.size, total || b.size);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(b); a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }
+}
+
+async function getFile(it) {
+  say('Saving ' + it.name + '\u2026');
+  const total = it.size > 0 ? it.size : 0;
+  await writeTo(dir, it.group, it.name, await fetch(url('/file', { id: it.id })), (got, t) => {
+    const tt = t || total;
+    setProg(tt ? got * 100 / tt : 0, it.name + ': ' + mb(got) + (tt ? ' / ' + mb(tt) : ''));
+  });
+  setProg(100, it.name + ' saved');
+  say('Saved ' + it.name, 'ok');
+}
+
+async function extract(it) {
+  // The destination folder is asked for EVERY time. This must happen first, straight from the button click.
+  let root = null;
+  if (window.showDirectoryPicker) {
+    try { root = await showDirectoryPicker({ mode: 'readwrite', id: 'astro-dng' }); }
+    catch (e) { say('Extraction cancelled: no folder chosen.', 'warn'); return; }
+  } else if (!confirm('This viewer cannot pick a folder. Extract the DNGs as separate downloads instead?')) {
+    return;
+  }
+  const sub = it.name.replace(/\.acraw$/i, '');
+  const n = it.frames.length;
+  setProg(0, 'Extracting 0 / ' + n + ' frames (0%)');
+  for (let i = 0; i < n; i++) {
+    say('Extracting DNG ' + (i + 1) + ' / ' + n + '\u2026');
+    await writeTo(root, sub, it.frames[i], await fetch(url('/dng', { id: it.id, n: i })), (got, t) => {
+      const frac = t ? got / t : 0;
+      const pct = (i + frac) / n * 100;
+      setProg(pct, 'Frame ' + (i + 1) + ' / ' + n + ' \u2013 ' + i + ' done (' + Math.floor(pct) + '%)');
+    });
+    setProg((i + 1) / n * 100, 'Extracted ' + (i + 1) + ' / ' + n + ' frames (' + Math.floor((i + 1) / n * 100) + '%)');
+  }
+  say('Extracted ' + n + ' DNGs to ' + (root ? root.name + '/' : 'downloads: ') + sub, 'ok');
+}
+
+async function run(fn) {
+  if (working) return;
+  working = true;
+  document.querySelectorAll('#rows button').forEach((b) => (b.disabled = true));
+  try { await fn(); } catch (e) { say('Failed: ' + e.message, 'err'); }
+  working = false;
+  document.querySelectorAll('#rows button').forEach((b) => (b.disabled = false));
+}
+
+/* ---------------------------------------------------------------- file list */
+function render(items) {
+  if (working) return;                       // do not rebuild the buttons in the middle of a transfer
+  const tb = $('rows');
+  tb.innerHTML = '';
+  if (!items.length) { tb.innerHTML = '<tr><td colspan="3" class="mute">Nothing saved on the phone yet this session.</td></tr>'; return; }
+  for (const it of items.slice().reverse()) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = '<td class="n"></td><td>' + mb(it.size == null ? -1 : it.size) + '</td><td></td>';
+    tr.children[0].textContent = (it.group ? it.group + '/' : '') + it.name;
+    const b = document.createElement('button'); b.textContent = 'Save to PC';
+    b.onclick = () => run(() => getFile(it)); tr.children[2].appendChild(b);
+    if (it.frames) {
+      const e = document.createElement('button'); e.textContent = 'Extract ' + it.frames.length + ' DNGs\u2026'; e.style.marginLeft = '6px';
+      e.onclick = () => run(() => extract(it)); tr.children[2].appendChild(e);
+    }
+    tb.appendChild(tr);
+  }
+}
+
+async function refresh() {
+  const r = await fetch(url('/list'));
+  if (r.status === 401) throw new Error('wrong PIN (it changes each time the link is started)');
+  const items = await r.json();
+  render(items);
+  if (!working && $('auto').checked) {
+    for (const it of items) {
+      const k = key(it);
+      if (done.has(k)) continue;
+      await run(() => getFile(it));
+      done.add(k);
+      localStorage.setItem('al_done', JSON.stringify([...done].slice(-3000)));
+    }
+  }
+}
+
+$('conn').onclick = async () => {
+  pin = $('pin').value.trim();
+  clearInterval(timer); timer = null;
+  liveEnable(false);
+  try {
+    await refresh();
+    say('Connected through the USB cable', 'ok');
+    liveEnable(true);
+    timer = setInterval(() => refresh().catch((e) => {
+      say('Lost connection: ' + e.message, 'err');
+      clearInterval(timer); timer = null;
+      liveEnable(false);
+    }), 3000);
+  } catch (e) {
+    say('Cannot connect: ' + e.message + ' \u2013 is the USB cable plugged in and "Start PC link" on?', 'err');
+  }
+};
+</script>
+</body>
+</html>

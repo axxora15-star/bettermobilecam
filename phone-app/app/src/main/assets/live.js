@@ -357,9 +357,12 @@ if (typeof module !== 'undefined') module.exports = Stack;
 
 if (typeof document !== 'undefined') (() => {
   const el = (id) => document.getElementById(id);
-  const EXPS = [0.4, 0.5, 0.6, 0.8, 1, 2, 4, 8, 16, 32], I = [1, 0, 0, 0, 1, 0, 0, 0];
+  const EXPS = [1 / 1000, 1 / 500, 1 / 250, 1 / 125, 1 / 100, 1 / 60, 1 / 30, 1 / 15, 1 / 8, 1 / 4, 0.4, 0.5, 0.6, 0.8, 1, 2, 4, 8, 16, 32, 60, 120], I = [1, 0, 0, 0, 1, 0, 0, 0];
+  const fmtExp = (s) => (s < 0.35 ? '1/' + Math.round(1 / s) : String(+s.toFixed(2))) + ' s';
   let phase = 'idle', token = 0, paused = false, frame = null, area = null, base = null, tool = 'move', areaShape = 'circle', drag = null, pic = null, marks = [], count = 0, S = null, ref = null, last = null, stars = [];
   let history = [], fwhms = [], used = 0, skipped = 0, seq = 0, dso = null, track = [], vel = null, target = null, beeped = 0, audio = null;
+  // held = the person left this panel/app: stop asking the camera for frames. saving/modal also freeze the loop.
+  let held = false, heldWhy = '', pauseWhy = '', saving = false, modal = null, lastFrameAt = 0, lastAuto = Date.now(), autoUsed = 0, prevExp = '1';
   const exposure = () => EXPS[+el('lvexp').value];
 
   const clear = () => { history = []; fwhms = []; marks = []; S = null; ref = null; last = null; track = []; vel = null; target = null; used = skipped = count = 0; el('lvalert').hidden = true; el('lvundo').disabled = true; el('lvlog').textContent = ''; el('lvstack').width = 0; };
@@ -384,7 +387,7 @@ if (typeof document !== 'undefined') (() => {
     el('lvprev').style.touchAction = t === 'move' ? 'auto' : 'none';
     document.querySelectorAll('[data-tool]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tool === t && (!b.dataset.shape || b.dataset.shape === areaShape)));
   }
-  const stop = () => { token++; paused = false; el('lvpause').textContent = 'Pause stacking'; setPhase('idle'); };
+  const stop = () => { token++; paused = false; pauseWhy = ''; el('lvpause').textContent = 'Pause stacking'; setPhase('idle'); };
   window.liveEnable = (on) => {
     el('lvstart').disabled = !on; el('lvpause').disabled = !on || phase !== 'stack';
     el('lvhint').hidden = on;
@@ -495,9 +498,12 @@ if (typeof document !== 'undefined') (() => {
       el('lvinfo').textContent = list.length + ' stars on the base image' + (list.length < 5 ? '. At least 5 are needed: lower the threshold or mark more.' : '. Press Start stacking when ready.');
     } else for (const m of marks) ring(g, m, 8 * u, m.found ? '#34d399' : '#ff453a', u, !m.found);
     if (dso) { const p = dsoNow(); ring(g, p, 14 * u, '#ff453a', u); ring(g, p, 2 * u, '#ff453a', u); }
-    if (target) {
+    if (target && dso) {
+      if (paused) { const q = dsoNow(); g.strokeStyle = '#00e5ff'; g.setLineDash([4 * u, 6 * u]); g.beginPath(); g.moveTo(q.x, q.y); g.lineTo(target.x, target.y); g.stroke(); g.setLineDash([]); }
       ring(g, target, 22 * u, '#00e5ff', u, true);
-      g.fillStyle = '#00e5ff'; g.font = 14 * u + 'px system-ui'; g.fillText('PUT DSO HERE', target.x - 50 * u, target.y - 28 * u);
+      g.fillStyle = '#00e5ff'; g.font = 14 * u + 'px system-ui';
+      const tx = Math.max(4 * u, Math.min(frame.W - 110 * u, target.x - 50 * u)), ty = target.y - 28 * u > 16 * u ? target.y - 28 * u : target.y + 40 * u;
+      g.fillText('PUT DSO HERE', tx, ty);
     }
     g.restore();
   }
@@ -522,7 +528,14 @@ if (typeof document !== 'undefined') (() => {
     o.start(); o.stop(audio.currentTime + 0.4);
   }
 
-  /** Measures how fast the DSO drifts, picks the best place to put it and warns before it leaves. */
+  /** The area the DSO must stay in: the eyepiece circle / rectangle chosen with area select, else the whole frame. */
+  function region(f) {
+    if (!area) return { cx: f.W / 2, cy: f.H / 2, hw: f.W / 2, hh: f.H / 2, round: false };
+    if (area.shape === 'rect') return { cx: area.x + area.w / 2, cy: area.y + area.h / 2, hw: area.w / 2, hh: area.h / 2, round: false };
+    return { cx: area.x, cy: area.y, hw: area.r, hh: area.r, round: true };
+  }
+
+  /** Measures how fast the DSO drifts, picks the best place INSIDE the chosen area to put it and warns before it leaves. */
   function guide(f) {
     const p = dsoNow(), t = performance.now() / 1000, prev = track[track.length - 1];
     if (prev) {
@@ -538,25 +551,34 @@ if (typeof document !== 'undefined') (() => {
       for (const q of track) { tt += (q.t - mt) ** 2; tx += (q.t - mt) * (q.x - mx); ty += (q.t - mt) * (q.y - my); }
       vel = { x: tx / tt, y: ty / tt };
     }
-    const M = 0.1 * Math.min(f.W, f.H), speed = vel ? Math.hypot(vel.x, vel.y) : 0;
+    const g = region(f), M = Math.min(0.2 * Math.min(g.hw, g.hh), Math.min(g.hw, g.hh) - 6), ihw = g.hw - Math.max(0, M), ihh = g.hh - Math.max(0, M);   // safe zone = area minus a margin
+    const speed = vel ? Math.hypot(vel.x, vel.y) : 0;
     let left = Infinity, lasts = 0;
     if (speed > 0.05) {
       const ux = vel.x / speed, uy = vel.y / speed;
-      const s = Math.min((f.W / 2 - M) / Math.abs(ux || 1e-9), (f.H / 2 - M) / Math.abs(uy || 1e-9));
-      target = { x: f.W / 2 - ux * s, y: f.H / 2 - uy * s };     // upstream edge: the longest path across the view
+      // upstream edge of the safe zone: the longest path across the area, so the DSO crosses it as slowly as possible
+      const s = g.round ? ihw : Math.min(ihw / Math.abs(ux || 1e-9), ihh / Math.abs(uy || 1e-9));
+      target = { x: g.cx - ux * s, y: g.cy - uy * s };
       lasts = 2 * s / speed;
-      const edge = (pos, v, size) => v > 0 ? (size - M - pos) / v : v < 0 ? (M - pos) / v : Infinity;
-      left = Math.max(0, Math.min(edge(p.x, vel.x, f.W), edge(p.y, vel.y, f.H)));
-    }
-    const out = p.x < M || p.y < M || p.x > f.W - M || p.y > f.H - M;
-    const goal = target || { x: f.W / 2, y: f.H / 2 };
-    const side = ((goal.y < f.H * 0.38 ? 'top ' : goal.y > f.H * 0.62 ? 'bottom ' : '') + (goal.x < f.W * 0.38 ? 'left' : goal.x > f.W * 0.62 ? 'right' : '')).trim() || 'centre';
-    const on = target && Math.hypot(p.x - target.x, p.y - target.y) < 0.06 * f.W;
+      if (g.round) {                    // time until the DSO leaves the safe circle
+        const dx = p.x - g.cx, dy = p.y - g.cy, qa = vel.x ** 2 + vel.y ** 2, qb = 2 * (dx * vel.x + dy * vel.y), qc = dx * dx + dy * dy - ihw * ihw;
+        left = qc >= 0 ? 0 : Math.max(0, (-qb + Math.sqrt(qb * qb - 4 * qa * qc)) / (2 * qa));
+      } else {
+        const edge = (pos, c, half, v) => v > 0 ? (c + half - pos) / v : v < 0 ? (c - half - pos) / v : Infinity;
+        left = Math.max(0, Math.min(edge(p.x, g.cx, ihw, vel.x), edge(p.y, g.cy, ihh, vel.y)));
+      }
+    } else if (!target) target = { x: g.cx, y: g.cy };
+    const out = g.round ? Math.hypot(p.x - g.cx, p.y - g.cy) > ihw : Math.abs(p.x - g.cx) > ihw || Math.abs(p.y - g.cy) > ihh;
+    const goal = target, dxn = (goal.x - g.cx) / g.hw, dyn = (goal.y - g.cy) / g.hh;
+    const side = ((dyn < -0.25 ? 'top ' : dyn > 0.25 ? 'bottom ' : '') + (dxn < -0.25 ? 'left' : dxn > 0.25 ? 'right' : '')).trim() || 'centre';
+    const on = Math.hypot(p.x - target.x, p.y - target.y) < Math.max(10, 0.12 * Math.min(g.hw, g.hh));
+    const where = area ? 'the ' + (g.round ? 'circle' : 'rectangle') : 'the view';
     const warn = !on && (out || left < Math.max(20, 3 * exposure()));
     el('lvalert').hidden = !(warn || paused);
+    if (!warn && !paused) return speed > 0.05 ? ' · drift ' + speed.toFixed(1) + ' px/s · from the target it stays about ' + Math.round(lasts) + ' s' : ' · measuring drift…';
     el('lvalert').textContent = paused
-      ? (on ? '✔ DSO is on the target. Press Resume stacking.' : 'Paused. Move the DSO (red) to ' + (target ? 'the blue target' : 'the centre') + ' (' + side + ').')
-      : '⚠ Recentre the DSO: ' + (out ? 'it is at the edge. ' : 'about ' + Math.round(left) + ' s left. ') + 'Pause, then move it to the ' + side + '.';
+      ? 'Paused' + (pauseWhy ? ' (' + pauseWhy + ')' : '') + '. ' + (on ? '✔ DSO is on the target. Press Resume stacking.' : 'Move the DSO (red) onto the cyan circle in ' + where + ' (' + side + ').')
+      : '⚠ Recentre the DSO: ' + (out ? 'it is at the edge of ' + where + '. ' : 'about ' + Math.round(left) + ' s left in ' + where + '. ') + 'Pause, then move it to the cyan circle (' + side + ').';
     if (warn && !paused) beep();
     return speed > 0.05 ? ' · drift ' + speed.toFixed(1) + ' px/s · from the target it stays about ' + Math.round(lasts) + ' s' : ' · measuring drift…';
   }
@@ -586,7 +608,7 @@ if (typeof document !== 'undefined') (() => {
   function startStack() {
     const f = base.f, list = baseStars();
     if (list.length < 5) return;
-    clear(); setPhase('stack');
+    clear(); setPhase('stack'); lastFrameAt = 0;
     ref = { stars: list, W: f.W, H: f.H, raw: f.raw };
     last = { T: I, stars: list };
     S = Stack.create(el('lvcrop').checked ? bounds(f) : { x: 0, y: 0, w: f.W, h: f.H });
@@ -629,54 +651,282 @@ if (typeof document !== 'undefined') (() => {
       if (dso) note += guide(f);
     }
     drawPreview();
-    el('lvinfo').textContent = (paused ? 'PAUSED · ' : '') + 'Stacked ' + used + ' · rejected ' + skipped + ' · ' + (f.raw ? 'RAW ' : 'preview (no RAW) ') + f.W + '×' + f.H
+    el('lvinfo').textContent = (paused ? 'PAUSED' + (pauseWhy ? ' (' + pauseWhy + ')' : '') + ' · ' : '') + 'Stacked ' + used + ' · rejected ' + skipped + ' · ' + (f.raw ? 'RAW ' : 'preview (no RAW) ') + f.W + '×' + f.H
       + (f.ms ? ' · ' + f.ms / 1000 + ' s' : '') + ' · ' + note;
+  }
+
+  const sleep = (ms) => new Promise((z) => setTimeout(z, ms));
+  const hasStack = () => !!S && !!ref && used > 1;
+  /** Pauses stacking by itself (the person did not press Pause) and says why. */
+  function autoPause(why) {
+    if (phase !== 'stack' || paused) return;
+    paused = true; pauseWhy = why; track = [];
+    el('lvpause').textContent = 'Resume stacking';
+    log('warn', 'Auto-pause', why + '. Your stack is kept: check the DSO, then press Resume stacking');
+    el('lvalert').hidden = false;
+    el('lvalert').textContent = 'Paused (' + why + '). Put the DSO (red) on the cyan circle, then press Resume stacking.';
   }
 
   /** Fetches frames: just one for the base image, then continuously while stacking. */
   async function loop(mine) {
     let stale = phase === 'grab';   // the phone can answer first with a leftover frame: never use it as the base
     while (mine === token && phase !== 'setup') {
+      if (held || saving || modal) { await sleep(250); continue; }   // left the panel/app, writing a file or asking: do not take frames
       try {
         const r = await fetch(url('/live', { after: seq, exp: exposure() }));
         if (mine !== token) return;
-        if (r.status === 204) { el('lvinfo').textContent = 'Waiting for the phone’s exposure… keep AstroCam open with the camera running.'; continue; }
+        if (held || saving || modal) continue;
+        if (r.status === 204) { el('lvinfo').textContent = 'Waiting for the phone’s exposure… keep AstroCam open with the camera running.'; await sleep(200); continue; }
         if (!r.ok) throw new Error(r.status === 404 ? 'update the phone app to the new version' : 'phone said ' + r.status);
         const f = decode(await r.arrayBuffer());
         if (mine !== token) return;
         seq = f.seq;
         if (stale) { stale = false; continue; }
+        const now = Date.now();
+        // Frames stopped for a long time (app in the background, phone slept, camera restarted): do not silently add the sky that moved meanwhile
+        if (phase === 'stack' && !paused && lastFrameAt && now - lastFrameAt > Math.max(25000, 4000 * exposure() + 15000)) autoPause('frames stopped for ' + Math.round((now - lastFrameAt) / 1000) + ' s');
+        lastFrameAt = now;
         if (phase === 'grab') {
           frame = f; base = { f, auto: detectIn(f), added: [], erased: [] };
           setPhase('setup'); drawPreview();
         } else process(f);
-        await new Promise((z) => setTimeout(z, 0));
+        if (phase === 'stack' && !paused && used > 1 && used !== autoUsed && Date.now() - lastAuto > 600000) await saveSession('autosave', true);
+        await sleep(0);
       } catch (e) {
-        el('lvinfo').textContent = 'Live stacking stopped: ' + e.message;
+        if (mine !== token) return;
         log('err', 'Error', e.message);
-        stop();
+        if (phase !== 'stack' || /update the phone app/.test(e.message)) { el('lvinfo').textContent = 'Live stacking stopped: ' + e.message; stop(); return; }
+        // A hiccup must not end the session: keep the stack, pause and try again
+        autoPause('problem: ' + e.message);
+        el('lvinfo').textContent = 'Problem: ' + e.message + ' · paused, trying again…';
+        await sleep(1500);
       }
     }
   }
 
   function grab() {
-    token++; clear(); base = null; dso = null; paused = false; el('lvpause').textContent = 'Pause stacking';
+    token++; clear(); base = null; dso = null; paused = false; pauseWhy = ''; held = false; heldWhy = ''; lastFrameAt = 0; el('lvpause').textContent = 'Pause stacking';
     setPhase('grab'); el('lvinfo').textContent = 'Taking the base image…'; loop(token);
   }
-  el('lvstart').onclick = () => {
-    if (phase !== 'idle') return stop();
+
+  // ---------- small dialog (the WebView has no confirm()) ----------
+  function ask(title, text, buttons) {
+    return new Promise((done) => {
+      if (modal) modal.close(0);
+      const wrap = document.createElement('div'), box = document.createElement('div'), h = document.createElement('b'), p = document.createElement('p'), row = document.createElement('div');
+      wrap.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:99;display:flex;align-items:center;justify-content:center;padding:18px';
+      box.style.cssText = 'background:#14171e;border:1px solid #232734;border-radius:14px;padding:16px;max-width:460px;width:100%;max-height:90vh;overflow:auto';
+      h.textContent = title; h.style.fontSize = '17px';
+      p.textContent = text; p.style.cssText = 'color:#eceef2;line-height:1.45;margin:10px 0 14px';
+      row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end';
+      const close = (i) => { wrap.remove(); modal = null; lastFrameAt = 0; done(i); };
+      buttons.forEach((label, i) => { const b = document.createElement('button'); b.textContent = label; if (i === 0) b.className = 'primary'; b.onclick = () => close(i); row.append(b); });
+      box.append(h, p, row); wrap.append(box); document.body.append(wrap);
+      modal = { close };
+    });
+  }
+  const say = (t) => { const n = el('saved'); if (n) n.textContent = t; };
+  const stamp = () => { const d = new Date(), z = (n) => String(n).padStart(2, '0'); return d.getFullYear() + z(d.getMonth() + 1) + z(d.getDate()) + '_' + z(d.getHours()) + z(d.getMinutes()) + z(d.getSeconds()); };
+  const b64 = (u8) => new Promise((done, fail) => { const r = new FileReader(); r.onload = () => done(r.result.split(',')[1]); r.onerror = fail; r.readAsDataURL(new Blob([u8])); });
+
+  /** Writes a Blob to the phone's save folder through Android and waits until it is really saved. */
+  async function writeBlob(blob, name) {
+    const b = window.AndroidBridge;
+    if (!b || !b.beginSave) { save(blob, name); return name; }
+    if (!b.beginSave(name, blob.type || 'application/octet-stream')) throw new Error('cannot create the file');
+    for (let o = 0; o < blob.size; o += 786432) {
+      const data = await new Promise((done, fail) => { const r = new FileReader(); r.onload = () => done(r.result.split(',')[1]); r.onerror = fail; r.readAsDataURL(blob.slice(o, o + 786432)); });
+      if (!b.appendSave(data)) throw new Error('write failed');
+    }
+    const res = b.finishSave();
+    if (!res.startsWith('SAVED:')) throw new Error(res);
+    return res.slice(6);
+  }
+  /** Safety copy of the current stack as FITS (32-bit float), saved in the normal save folder. */
+  async function backupFits() {
+    if (!S || !ref) return false;
+    try {
+      el('lvinfo').textContent = 'Saving a FITS backup of your stack…';
+      const name = await writeBlob(new Blob(Stack.fits(finished(), used)), 'stack_backup_' + stamp() + '.fits');
+      say('Backup saved: ' + name); log('ok', 'Backup', 'FITS backup saved as ' + name);
+      return true;
+    } catch (e) { log('err', 'Backup', 'FITS backup failed: ' + e.message); return false; }
+  }
+  /** Asks before anything that would end or erase the stack. Returns true when the action may go ahead (backup done first). */
+  async function guard(what, effect) {
+    if (!hasStack()) return true;
+    const c = await ask('This will ' + what, used + ' frames are stacked. ' + effect + ' If you continue, a FITS backup of your stack is saved first.', ['Cancel', 'Continue']);
+    if (c !== 1) return false;
+    if (await backupFits()) return true;
+    return (await ask('The FITS backup failed', 'Your stack could not be saved as FITS (check the save folder and free space). Continue without a backup?', ['Cancel', 'Continue without backup'])) === 1;
+  }
+
+  // ---------- sessions: save the stack to the phone and carry on another night ----------
+  const MAGIC = 'ACSESS01';
+  const sessionApi = () => { const b = window.AndroidBridge; return b && b.sessionBegin ? b : null; };
+  /** File: "ACSESS01", header length, header JSON, then mean, m2, wsum (float32) and cnt (uint16) of the stack. */
+  async function saveSession(name, quiet) {
+    const b = sessionApi();
+    if (!S || !ref || !b) { if (!quiet) say('Nothing to save yet.'); return false; }
+    if (saving) return false;
+    saving = true;
+    try {
+      if (!quiet) el('lvinfo').textContent = 'Saving the session… (stacking is paused while it is written)';
+      const sky = ref.sky ? { v: Array.from(ref.sky), field: !!ref.sky.field, ped: ref.sky.ped || 0 } : null;
+      const head = { v: 1, saved: Date.now(), frames: used, skipped, count, out: S.out, ref: { stars: ref.stars, W: ref.W, H: ref.H, raw: ref.raw, sky },
+        last: last ? { T: last.T, stars: last.stars } : null, area, dso, fwhms: fwhms.slice(-60),
+        ui: { exp: exposure(), sens: el('lvsens').value, clip: el('lvclip').checked, crop: el('lvcrop').checked, flat: el('lvflat').checked, smooth: el('lvsmooth').checked, bright: el('lvbright').value, stretch: el('lvstretch').value } };
+      const enc = new TextEncoder().encode(JSON.stringify(head)), pre = new Uint8Array(12 + enc.length + ((4 - (12 + enc.length) % 4) % 4));
+      pre.set(new TextEncoder().encode(MAGIC)); new DataView(pre.buffer).setUint32(8, enc.length, true); pre.set(enc, 12);
+      if (!b.sessionBegin(name)) throw new Error('cannot create the session file');
+      const put = async (u8) => { for (let o = 0; o < u8.length; o += 786432) if (!b.sessionAppend(await b64(u8.subarray(o, o + 786432)))) throw new Error('write failed (is the phone full?)'); };
+      await put(pre);
+      for (const a of [S.mean, S.m2, S.wsum, S.cnt]) await put(new Uint8Array(a.buffer, a.byteOffset, a.byteLength));
+      const res = b.sessionFinish(JSON.stringify({ saved: head.saved, frames: used, w: S.out.w, h: S.out.h, exp: exposure() }));
+      if (res !== 'OK') throw new Error(res);
+      if (name === 'autosave') { lastAuto = Date.now(); autoUsed = used; }
+      log('ok', 'Session', (name === 'autosave' ? 'autosaved' : 'saved as ' + name) + ' with ' + used + ' frames');
+      if (!quiet) say('Session saved (' + used + ' frames). You can close the app and load it later from Sessions.');
+      return true;
+    } catch (e) {
+      log('err', 'Session', 'could not save: ' + e.message);
+      if (!quiet) say('Session NOT saved: ' + e.message);
+      return false;
+    } finally { saving = false; lastFrameAt = 0; if (phase === 'stack') el('lvinfo').textContent = 'Stacked ' + used + (paused ? ' · paused' : ' · stacking…'); }
+  }
+  const sessionList = () => { try { return JSON.parse(sessionApi().sessionList()); } catch (e) { return []; } };
+
+  async function loadSession(name) {
+    const b = sessionApi(), CH = 786432;
+    if (!b) return;
+    saving = true;
+    try {
+      const size = b.sessionSize(name), read = async (off, len, into) => {
+        const out = into || new Uint8Array(len);
+        for (let o = 0; o < len; o += CH) {
+          const part = b.sessionRead(name, off + o, Math.min(CH, len - o)), bin = part ? atob(part) : '';
+          if (bin.length !== Math.min(CH, len - o)) throw new Error('the session file cannot be read');
+          for (let i = 0; i < bin.length; i++) out[o + i] = bin.charCodeAt(i);
+          if (len > 4 * CH) { el('lvinfo').textContent = 'Loading session… ' + Math.round(100 * (off + o) / size) + '%'; await sleep(0); }
+        }
+        return out;
+      };
+      const pre = await read(0, 12);
+      if (String.fromCharCode(...pre.subarray(0, 8)) !== MAGIC) throw new Error('this is not an AstroCam session');
+      const hl = new DataView(pre.buffer).getUint32(8, true), head = JSON.parse(new TextDecoder().decode(await read(12, hl)));
+      const n = head.out.w * head.out.h * 3, start = 12 + hl + ((4 - (12 + hl) % 4) % 4);
+      if (size !== start + n * 14) throw new Error('the session file is incomplete');
+      const mean = new Float32Array(n), m2 = new Float32Array(n), wsum = new Float32Array(n), cnt = new Uint16Array(n);
+      let off = start;
+      for (const a of [mean, m2, wsum, cnt]) { await read(off, a.byteLength, new Uint8Array(a.buffer)); off += a.byteLength; }
+      token++; clear(); base = null; pic = null; frame = null;
+      area = head.area || null; dso = head.dso || null;
+      ref = { stars: head.ref.stars, W: head.ref.W, H: head.ref.H, raw: head.ref.raw };
+      if (head.ref.sky) { ref.sky = head.ref.sky.v.slice(); ref.sky.field = head.ref.sky.field; ref.sky.ped = head.ref.sky.ped; }
+      S = { out: head.out, mean, m2, wsum, cnt, sky0: ref.sky };
+      last = head.last || { T: I, stars: ref.stars };
+      used = head.frames; skipped = head.skipped || 0; count = head.count || 0; fwhms = head.fwhms || [];
+      const u = head.ui || {}, set = (id, v, c) => { if (v !== undefined) el(id)[c ? 'checked' : 'value'] = v; };
+      const idx = EXPS.findIndex((x) => Math.abs(x - u.exp) < 1e-9);
+      if (idx >= 0) { el('lvexp').value = idx; prevExp = String(idx); el('lvexpv').textContent = fmtExp(EXPS[idx]); }
+      set('lvsens', u.sens); set('lvclip', u.clip, 1); set('lvcrop', u.crop, 1); set('lvflat', u.flat, 1); set('lvsmooth', u.smooth, 1); set('lvbright', u.bright); set('lvstretch', u.stretch);
+      held = false; heldWhy = ''; paused = true; pauseWhy = 'session loaded'; seq = 0; lastFrameAt = 0;
+      setPhase('stack'); el('lvbasebox').hidden = true;
+      el('lvpause').textContent = 'Resume stacking'; el('lvundo').disabled = true;
+      el('lvalert').hidden = false;
+      el('lvalert').textContent = 'Session loaded (' + used + ' frames) and paused. Point at the same target, wait for the green star marks, put the DSO on the cyan circle, then press Resume stacking.';
+      drawStack(); log('ok', 'Session', 'loaded ' + used + ' frames'); say('Session loaded.');
+      el('lvinfo').textContent = 'Session loaded · ' + used + ' frames · waiting for the camera…';
+    } catch (e) { say('Could not load the session: ' + e.message); el('lvinfo').textContent = 'Could not load the session: ' + e.message; saving = false; return; }
+    saving = false; loop(token);
+  }
+
+  /** The "Sessions" list: load or delete saved sessions. */
+  function showSessions() {
+    const box = el('lvsessions'); if (!box) return;
+    box.hidden = false; box.textContent = '';
+    const list = sessionList(), t = document.createElement('b');
+    t.textContent = 'Saved sessions'; box.append(t);
+    if (!list.length) { const d = document.createElement('div'); d.className = 'mute'; d.textContent = 'None yet. Press “Save session” while stacking.'; box.append(d); }
+    for (const s of list) {
+      const row = document.createElement('div'), lbl = document.createElement('span'), go = document.createElement('button'), del = document.createElement('button');
+      row.className = 'row'; row.style.cssText = 'margin-top:8px;justify-content:space-between';
+      lbl.textContent = (s.name === 'autosave' ? 'Autosave' : s.name) + ' · ' + (s.frames || '?') + ' frames · ' + new Date(s.saved || s.time).toLocaleString() + ' · ' + Math.round(s.size / 1048576) + ' MB';
+      go.textContent = 'Load'; del.textContent = 'Delete';
+      go.onclick = async () => {
+        if (phase === 'grab' || phase === 'setup') { say('Stop the current setup first.'); return; }
+        if (!(await guard('load a saved session', 'Loading replaces the stack that is on screen.'))) return;
+        box.hidden = true; loadSession(s.name);
+      };
+      del.onclick = async () => { if ((await ask('Delete this session?', 'The saved stack “' + s.name + '” will be erased from the phone.', ['Keep it', 'Delete'])) === 1) { sessionApi().sessionDelete(s.name); showSessions(); refreshResume(); } };
+      row.append(lbl, go, del); box.append(row);
+    }
+    const close = document.createElement('button'); close.textContent = 'Close'; close.style.marginTop = '10px'; close.onclick = () => { box.hidden = true; }; box.append(close);
+  }
+  function refreshResume() {
+    const n = el('lvresume'); if (!n) return;
+    const a = sessionApi() && sessionList().find((s) => s.name === 'autosave');
+    n.hidden = !a || hasStack();
+    if (a) n.textContent = 'A stack was autosaved on ' + new Date(a.saved || a.time).toLocaleString() + ' (' + (a.frames || '?') + ' frames). Open Sessions to continue it.';
+  }
+
+  // ---------- leaving the panel or the app ----------
+  /** Called when the person switches mode or leaves the app: pause by itself (keeping the stack) instead of stopping. */
+  function leave(why) {
+    if (held) return;
+    held = true; heldWhy = why;
+    if (phase === 'stack' && !paused) { autoPause(why === 'app' ? 'you left the app' : 'you changed mode'); }
+    if (hasStack() && used !== autoUsed) saveSession('autosave', true);   // safety copy in case the phone closes the app meanwhile
+  }
+  function back(why) {
+    if (!held || heldWhy !== why) return;
+    held = false; heldWhy = ''; lastFrameAt = 0;
+    if (phase === 'grab') return grab();
+    if (phase === 'stack') el('lvinfo').textContent = 'Welcome back · stacking is paused · check the DSO, then press Resume stacking';
+  }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) leave('app'); else back('app'); });
+  addEventListener('pagehide', () => leave('app'));
+
+  /** Back button: never lose a stack by accident. */
+  async function exitFlow() {
+    const b = window.AndroidBridge;
+    if (modal) { modal.close(0); return; }
+    if (!hasStack()) return b && b.exitApp && b.exitApp();
+    const c = await ask('Leave AstroCam?', 'You have a live stack of ' + used + ' frames. Leaving closes the app and the stack is lost unless you save it.', ['Keep stacking', 'Save session and leave', 'Leave (FITS backup)']);
+    if (c === 1) { if (await saveSession('session_' + stamp(), false)) b.exitApp(); else await ask('Session not saved', 'The session could not be saved, so the app stays open.', ['OK']); }
+    else if (c === 2) { await backupFits(); b.exitApp(); }
+  }
+  window.liveApi = { leave, back, hasStack, exitFlow, held: () => held };
+
+  el('lvstart').onclick = async () => {
+    if (phase !== 'idle') {
+      if (hasStack() && !(await guard('stop live stacking', 'Stopping cannot be undone: live stacking cannot be resumed afterwards (the picture stays so you can still save it). Use Pause for a break, or Save session to carry on another night.'))) return;
+      return stop();
+    }
+    if (hasStack() && !(await guard('start a new live stack', 'Starting again erases the stack on screen.'))) return;
     audio = audio || new AudioContext();
     seq = 0; grab();
   };
-  el('lvrebase').onclick = grab;
+  el('lvrebase').onclick = async () => {
+    if (!(await guard('take a new base image', 'A new base image starts a new stack and erases the current one.'))) return;
+    grab();
+  };
   el('lvgo').onclick = () => { startStack(); loop(token); };
   el('lvpause').onclick = () => {
     if (phase !== 'stack') return;
-    paused = !paused; track = [];
+    paused = !paused; track = []; lastFrameAt = 0; pauseWhy = '';
     el('lvpause').textContent = paused ? 'Resume stacking' : 'Pause stacking';
     if (!paused) el('lvalert').hidden = true;
   };
-  el('lvreset').onclick = () => { if (phase === 'stack') startStack(); else if (phase === 'idle') { clear(); el('lvbasebox').hidden = true; } };
+  el('lvreset').onclick = async () => {
+    if (phase === 'stack') {
+      if (!(await guard('reset the stack', 'Reset removes every frame stacked so far and starts again from the base image.'))) return;
+      if (base) startStack(); else grab();       // a loaded session has no base image: take a new one
+    } else if (phase === 'idle') {
+      if (!(await guard('clear the stack', 'The stack on screen will be erased.'))) return;
+      clear(); el('lvbasebox').hidden = true;
+    }
+  };
   el('lvundo').onclick = () => {
     const rec = history.pop();
     if (!rec || !S) return;
@@ -698,9 +948,23 @@ if (typeof document !== 'undefined') (() => {
   el('lvmarks').onclick = () => { base.added = []; base.erased = []; drawPreview(); };
   el('lvzoom').onchange = () => { const z = +el('lvzoom').value, c = el('lvprev'); c.style.width = 100 * z + '%'; c.style.maxWidth = 'none'; c.style.maxHeight = z > 1 ? 'none' : '70vh'; drawPreview(); };
   document.querySelectorAll('[data-tool]').forEach((b) => { b.onclick = () => pickTool(b.dataset.tool, b.dataset.shape); });
-  el('lvexp').oninput = () => { el('lvexpv').textContent = exposure() + ' s'; };
-  el('lvexp').onchange = () => { if (phase !== 'idle') grab(); };
-  el('lvcrop').onchange = () => { if (phase === 'stack') startStack(); };
+  el('lvexp').max = EXPS.length - 1; el('lvexp').value = EXPS.indexOf(0.5); prevExp = el('lvexp').value; el('lvexpv').textContent = fmtExp(exposure());
+  el('lvexp').oninput = () => { el('lvexpv').textContent = fmtExp(exposure()); };
+  el('lvexp').onchange = async () => {
+    if (phase === 'idle') { prevExp = el('lvexp').value; return; }
+    if (!(await guard('change the exposure', 'A new exposure needs a new base image, so the stack starts again from zero.'))) { el('lvexp').value = prevExp; el('lvexpv').textContent = fmtExp(exposure()); return; }
+    prevExp = el('lvexp').value; grab();
+  };
+  el('lvcrop').onchange = async () => {
+    if (phase !== 'stack') return;
+    const back = () => { el('lvcrop').checked = !el('lvcrop').checked; };
+    if (!base) { back(); say('A loaded session keeps its output area. Take a new base image to change it.'); return; }
+    if (!(await guard('change the output area', 'The stack has to start again from the base image.'))) return back();
+    startStack();
+  };
+  if (el('lvsess')) el('lvsess').onclick = () => { if (!hasStack()) { say('Stack some frames first, then save the session.'); return; } saveSession('session_' + stamp(), false).then(refreshResume); };
+  if (el('lvsessbtn')) el('lvsessbtn').onclick = showSessions;
+  refreshResume();
   el('lvstretch').oninput = drawStack;
   el('lvbright').oninput = drawPreview;
 

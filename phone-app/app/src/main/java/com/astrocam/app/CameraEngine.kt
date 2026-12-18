@@ -233,7 +233,7 @@ class CameraEngine(private val ctx: Context, private val cb: Callbacks) {
 
     /** Called from a link server thread. Waits for a frame newer than `after`; null if none arrives. */
     fun liveFrame(after: Int, expSec: Double): ByteArray? {
-        val e = expSec.coerceIn(0.1, 32.0)
+        val e = expSec.coerceIn(0.0005, 120.0)   // 1/2000 s up to 2 minutes (long ones are built from shorter camera frames)
         liveUntil = SystemClock.elapsedRealtime() + 6000 + (e * 2000).toLong()   // long exposures must not end the session
         if (!liveRawOn && !liveRawFailed) handler.post {
             if (!liveRawOn && rawSupported && device != null && !capturing && !videoRec) {

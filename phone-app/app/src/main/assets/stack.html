@@ -33,10 +33,13 @@ button,select { min-height:40px; } #lvfull { display:none; } .card { padding:10p
     <button class="primary" id="lvstart" disabled>Start live stacking</button>
     <button class="primary" id="lvgo" hidden disabled>Start stacking</button><button id="lvrebase" hidden>New base image</button><button id="lvpause">Pause stacking</button><button id="lvundo" disabled>Undo last frame</button><button id="lvreset">Reset stack</button><button id="lvall">Remove area</button>
     <select id="lvfmt"><option value="fits">FITS (32-bit float)</option><option value="xisf">XISF (32-bit float)</option><option value="tif32">TIFF 32-bit float</option><option value="tif16">TIFF 16-bit</option><option value="png">PNG (stretched)</option><option value="jpg">JPEG (stretched)</option></select><button id="lvsave">Save stack</button>
+    <button id="lvsess">Save session</button><button id="lvsessbtn">Sessions…</button>
   </div>
+  <div id="lvresume" class="warn" hidden style="margin-top:8px"></div>
+  <div id="lvsessions" class="card" hidden style="margin-top:8px"></div>
   <div class="mute" id="lvhint" style="margin-top:6px">Connect the phone to enable live stacking.</div>
   <div class="row" style="margin-top:10px">
-    <label>Exposure <input type="range" id="lvexp" min="0" max="9" step="1" value="1"> <b id="lvexpv">0.5 s</b></label>
+    <label>Exposure <input type="range" id="lvexp" min="0" max="21" step="1" value="11"> <b id="lvexpv">0.5 s</b></label>
     <label>Star threshold <input type="range" id="lvsens" min="3" max="12" step="0.5" value="5"></label>
     <label>Preview brightness <input type="range" id="lvbright" min="1" max="8" step="0.5" value="2"></label>
     <label>Stretch <input type="range" id="lvstretch" min="1" max="60" value="12"></label>
@@ -89,9 +92,6 @@ HTMLAnchorElement.prototype.click = function () {
 <script src="live.js"></script>
 <script>
 liveEnable(true);
-window.stopStacking = () => {     // leaving the mode: stop asking for frames, keep the stack
-  const b = document.getElementById('lvstart');
-  if (b.textContent === 'Stop') b.click();
-};
+// Leaving the mode or the app no longer stops stacking: window.liveApi.leave() pauses it by itself and keeps the stack.
 </script>
 </body></html>

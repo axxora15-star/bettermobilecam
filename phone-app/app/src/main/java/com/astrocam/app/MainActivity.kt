@@ -9,6 +9,7 @@ import android.util.Base64
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -16,12 +17,15 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
+import java.io.RandomAccessFile
+import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : ComponentActivity() {
@@ -36,6 +40,13 @@ class MainActivity : ComponentActivity() {
     private val previewBusy = AtomicBoolean(false)
     private var openSave: Storage.OpenFile? = null
     private val link by lazy { LinkServer(applicationContext) }
+
+    // saved live-stacking sessions live in the app's private storage (filesDir/sessions)
+    private val sessionDir by lazy { File(filesDir, "sessions").also { it.mkdirs() } }
+    private var sessOut: FileOutputStream? = null
+    private var sessName: String? = null
+    private var lastBack = 0L
+    private fun safeName(n: String) = n.replace(Regex("[^A-Za-z0-9_\\-]"), "_").take(60).ifEmpty { "session" }
 
     /** The .acraw the person picked; the output folder is asked for EVERY time before extracting. */
     private var pendingAcraw: android.net.Uri? = null
@@ -184,6 +195,13 @@ class MainActivity : ComponentActivity() {
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
         webView.webViewClient = object : WebViewClient() {
+            // The system killed the WebView's process (usually memory): rebuild the screen instead of crashing.
+            // The stack is not lost: the page autosaves it, and Sessions offers it again.
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                runOnUiThread { recreate() }
+                return true
+            }
+
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val u = request.url
                 if (u.host == "appassets.androidplatform.net" && u.path == "/live") return liveResponse(u)
@@ -211,6 +229,17 @@ class MainActivity : ComponentActivity() {
 
         // Ask for the camera as soon as the app opens
         if (!hasCameraPermission()) camPermLauncher.launch(Manifest.permission.CAMERA)
+
+        // Back button: the page decides (it asks before a live stack would be lost). Pressing back twice quickly always leaves,
+        // so a page that is not answering can never trap the person.
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastBack < 700) { finish(); return }
+                lastBack = now
+                js("(window.onNativeBack ? window.onNativeBack() : AndroidBridge.exitApp())")
+            }
+        })
     }
 
     override fun onResume() {
@@ -218,9 +247,13 @@ class MainActivity : ComponentActivity() {
         webView.onResume()
         val front = wantFront
         if (front != null && hasCameraPermission()) engine.start(front)
+        js("window.onAppReturn && window.onAppReturn()")
     }
 
     override fun onPause() {
+        // Tell the page FIRST so live stacking pauses itself and keeps its stack, then close the camera.
+        // (This happens on every phone: the page also watches for hidden/stopped frames as a second safety net.)
+        webView.evaluateJavascript("window.onAppLeave && window.onAppLeave()", null)
         engine.stop()
         webView.onPause()
         super.onPause()
@@ -312,6 +345,90 @@ class MainActivity : ComponentActivity() {
         fun stopLink(): String {
             link.stop()
             return linkInfo()
+        }
+
+        @JavascriptInterface
+        fun exitApp() {
+            runOnUiThread { finish() }
+        }
+
+        // ---- live stacking sessions (private app storage; written in pieces, renamed when complete) ----
+        @JavascriptInterface
+        @Synchronized
+        fun sessionBegin(name: String): Boolean {
+            return try {
+                sessOut?.close()
+                val n = safeName(name)
+                sessName = n
+                sessOut = FileOutputStream(File(sessionDir, "$n.part"))
+                true
+            } catch (e: Throwable) {
+                sessOut = null; sessName = null
+                false
+            }
+        }
+
+        @JavascriptInterface
+        @Synchronized
+        fun sessionAppend(b64: String): Boolean {
+            val o = sessOut ?: return false
+            return try { o.write(Base64.decode(b64, Base64.DEFAULT)); true } catch (e: Throwable) { false }
+        }
+
+        @JavascriptInterface
+        @Synchronized
+        fun sessionFinish(meta: String): String {
+            val o = sessOut ?: return "ERROR: nothing to save"
+            val n = sessName ?: return "ERROR: no name"
+            sessOut = null; sessName = null
+            return try {
+                o.flush(); o.fd.sync(); o.close()
+                val part = File(sessionDir, "$n.part")
+                val dest = File(sessionDir, "$n.acsession")
+                if (dest.exists()) dest.delete()
+                if (!part.renameTo(dest)) throw IOException("could not finish the session file")
+                File(sessionDir, "$n.json").writeText(meta)
+                "OK"
+            } catch (e: Throwable) {
+                "ERROR: " + e.message
+            }
+        }
+
+        @JavascriptInterface
+        fun sessionList(): String {
+            val arr = org.json.JSONArray()
+            sessionDir.listFiles { f -> f.name.endsWith(".acsession") }
+                ?.sortedByDescending { it.lastModified() }
+                ?.forEach { f ->
+                    val n = f.name.removeSuffix(".acsession")
+                    val o = try { JSONObject(File(sessionDir, "$n.json").readText()) } catch (e: Throwable) { JSONObject() }
+                    arr.put(o.put("name", n).put("size", f.length()).put("time", f.lastModified()))
+                }
+            return arr.toString()
+        }
+
+        @JavascriptInterface
+        fun sessionSize(name: String): Double = File(sessionDir, safeName(name) + ".acsession").length().toDouble()
+
+        @JavascriptInterface
+        fun sessionRead(name: String, offset: Double, len: Double): String {
+            return try {
+                RandomAccessFile(File(sessionDir, safeName(name) + ".acsession"), "r").use { r ->
+                    r.seek(offset.toLong())
+                    val buf = ByteArray(len.toInt())
+                    r.readFully(buf)
+                    Base64.encodeToString(buf, Base64.NO_WRAP)
+                }
+            } catch (e: Throwable) {
+                ""
+            }
+        }
+
+        @JavascriptInterface
+        fun sessionDelete(name: String): Boolean {
+            val n = safeName(name)
+            File(sessionDir, "$n.json").delete()
+            return File(sessionDir, "$n.acsession").delete()
         }
 
         @JavascriptInterface

@@ -46,3 +46,12 @@ Night-sky camera app: real long exposures (Camera2), star trails, time-lapse vid
 - Crop edges are snapped to the sensor grid (position even, size a multiple of 16) so the Bayer pattern and the video encoder stay happy.
 - Cropped RAW frames are written by `CropDng.kt` (Android's DngCreator refuses images smaller than the sensor). They contain the colour matrices, black/white level and white balance, but not the lens-shading map, so a little vignetting may remain. With Crop = Full the normal DngCreator path is used, unchanged.
 - Fixes: a RAW frame that is dropped because the phone is busy is now reported instead of silently lost; RAW preview during recording (v1.1) shares the same crop.
+
+## Version 1.6: safer Live stacking
+
+- **Changing mode no longer stops stacking.** Night sky / Classic (and leaving the app) now PAUSE stacking by themselves and keep the stack. Open Live stacking again and press *Resume stacking*.
+- **Warnings before anything that would end or erase the stack**: Stop, Start (over an old stack), New base image, Reset stack, changing the exposure, changing "Output selected area only", loading a session, and the Android Back button. If you continue, a FITS backup (`stack_backup_<date>.fits`) is saved to your save folder first.
+- **Sessions.** *Save session* stores the stack inside the app; *Sessions…* lists, loads and deletes them, so you can carry on another night. A session is also autosaved when you leave the app/mode and every 10 minutes while stacking, and is offered again if the phone closes the app.
+- **Auto-pause on every phone.** Besides the Android "app left" signal, the stacker pauses itself if frames stop arriving for a long time, and a hiccup pauses instead of stopping.
+- **More exposures:** 1/1000, 1/500, 1/250, 1/125, 1/100, 1/60, 1/30, 1/15, 1/8, 1/4 s, the old 0.4 to 32 s, plus 60 s and 120 s.
+- **DSO guide:** the cyan "PUT DSO HERE" circle is now computed inside the eyepiece circle / rectangle you chose with area select (or the whole view if none), and so are the "time left" and "recentre" warnings.
